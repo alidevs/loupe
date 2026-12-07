@@ -940,12 +940,11 @@ impl Txs {
         Ok(Some(self.finish(h, tx_id, &tx, conn, reason, message.into()).await))
     }
 
-    /// Roll back every transaction of a connection (closed, deleted, reconnected), or all of them (`None`, on quit).
+    /// Roll back every transaction of a connection (closed, deleted, reconnected), or all of them (`None`, on quit), all
+    /// at once: one whose server went silent waits out its ROLLBACK without holding up the others.
     pub async fn rollback_all<R: Runtime>(&self, h: &AppHandle<R>, conn_id: Option<&str>, reason: &'static str) {
         let ids: Vec<String> = self.0.lock().unwrap().iter().filter(|(_, t)| conn_id.is_none_or(|c| t.conn_id == c)).map(|(k, _)| k.clone()).collect();
-        for id in ids {
-            let _ = self.rollback(h, &id, reason).await;
-        }
+        futures_util::future::join_all(ids.iter().map(|id| self.rollback(h, id, reason))).await;
     }
 }
 

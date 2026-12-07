@@ -147,6 +147,22 @@ impl App {
             }
         }
     }
+
+    /// Puts `new` in place of a connection's session (None removes it) and closes the one it replaces. The old session
+    /// is closed after the lock is released: closing waits up to a few seconds for a silent server, and every other
+    /// connection's statements must not wait with it.
+    async fn swap_session(&self, id: &str, new: Option<Arc<Session>>) {
+        let old = {
+            let mut all = self.sessions.write().await;
+            match new {
+                Some(s) => all.insert(id.to_string(), s),
+                None => all.remove(id),
+            }
+        };
+        if let Some(old) = old {
+            old.close().await;
+        }
+    }
 }
 
 /// A command's result. When the server went away the UI hears about it too (event "session-lost").
@@ -263,9 +279,7 @@ fn save_connection(app: State<'_, App>, mut config: ConnConfig, password: Option
 async fn delete_connection(app: State<'_, App>, h: tauri::AppHandle, id: String) -> Res<()> {
     app.txs.rollback_all(&h, Some(&id), "disconnected").await;
     app.close_others(&id).await;
-    if let Some(s) = app.sessions.write().await.remove(&id) {
-        s.close().await;
-    }
+    app.swap_session(&id, None).await;
     let all: Vec<ConnConfig> = settings::load(&app.dir())?.into_iter().filter(|c| c.id != id).collect();
     settings::store(&app.dir(), &all)?;
     app.mcp.connection_deleted(&id).await;
@@ -329,9 +343,7 @@ async fn connect(app: State<'_, App>, h: tauri::AppHandle, id: String, database:
     // A transaction belongs to the session it began in: reconnecting (or switching database) rolls it back.
     app.txs.rollback_all(&h, Some(&id), "disconnected").await;
     app.close_others(&id).await;
-    if let Some(old) = app.sessions.write().await.insert(id, Arc::new(s)) {
-        old.close().await;
-    }
+    app.swap_session(&id, Some(Arc::new(s))).await;
     Ok(info)
 }
 
@@ -339,9 +351,7 @@ async fn connect(app: State<'_, App>, h: tauri::AppHandle, id: String, database:
 async fn disconnect(app: State<'_, App>, h: tauri::AppHandle, id: String) -> Res<()> {
     app.txs.rollback_all(&h, Some(&id), "disconnected").await;
     app.close_others(&id).await;
-    if let Some(s) = app.sessions.write().await.remove(&id) {
-        s.close().await;
-    }
+    app.swap_session(&id, None).await;
     Ok(())
 }
 
@@ -839,16 +849,14 @@ pub fn run() {
                 }
             }
             // Quitting never commits: every open transaction is rolled back before the connections close. Agents'
-            // sessions end with Loupe: their statements are cancelled and the socket goes away.
+            // sessions end with Loupe: their statements are cancelled and the socket goes away. Both at once, so a stuck
+            // agent connection never uses up the time the rollbacks need; then the history writes what is still queued
+            // (the rollbacks among it).
             if let tauri::RunEvent::Exit = e {
                 let (txs, mcp) = (h.state::<App>().txs.clone(), h.state::<App>().mcp.clone());
                 tauri::async_runtime::block_on(async {
-                    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                        mcp.stop().await;
-                        txs.rollback_all(h, None, "quit").await;
-                    })
-                    .await
-                    .ok()
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async { tokio::join!(txs.rollback_all(h, None, "quit"), mcp.stop()) }).await;
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(1), history::flush()).await;
                 });
             }
         });
@@ -920,6 +928,70 @@ mod live {
         let e = db::open(&cfg("mysql", 53316, "verify-ca", &my_ca), "storefront", "loupe-dev", 1).await.err().expect("see above");
         assert!(!e.message.contains("No such file") && !e.message.contains("nonexistent"), "{}", e.message);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Quitting rolls every open transaction back at once: transactions whose server stopped hearing Loupe (their
+    /// ROLLBACK waits up to 10 s) do not keep a healthy one waiting past the quit's few seconds.
+    #[tokio::test]
+    #[ignore]
+    async fn quit_rolls_back_every_transaction_at_once() {
+        history_on();
+        let direct = ConnConfig { id: "t-quit".into(), name: "t-quit".into(), engine: "postgres".into(), host: "127.0.0.1".into(), port: 55442, database: "assessments".into(), user: "loupe".into(), ssl: "require".into(), environment: Some("local".into()), ..Default::default() };
+        let link = Link::to(55442).await;
+        let through = ConnConfig { port: link.port, ..direct.clone() };
+        let (healthy, silent) = (Arc::new(db::open(&direct, "assessments", "loupe-dev", 1).await.unwrap()), Arc::new(db::open(&through, "assessments", "loupe-dev", 1).await.unwrap()));
+        let obs = open_as("t-quit-obs", "postgres", "loupe", "loupe-dev", 1).await;
+        let app = tauri::test::mock_app();
+        let (h, txs, reg) = (app.handle().clone(), tx::Txs::default(), Registry::default());
+        for _ in 0..3 {
+            let t = txs.open(&h, &through, silent.clone(), "loupe-dev", 60_000).await.unwrap().tx_id;
+            txs.exec(&h, &reg, &t, "select 1", "w", 10_000, 10, None).await.unwrap();
+        }
+        let t = txs.open(&h, &direct, healthy.clone(), "loupe-dev", 60_000).await.unwrap().tx_id;
+        let pid = txs.exec(&h, &reg, &t, "select pg_backend_pid()", "w", 10_000, 10, None).await.unwrap().0.rows[0][0].clone();
+        let state = format!("select count(*) from pg_stat_activity where state like 'idle in transaction%' and pid = {pid}");
+        assert_eq!(one(&obs, &state).await, json!(1));
+        link.mute();
+
+        let t0 = std::time::Instant::now();
+        let _ = tokio::time::timeout(Duration::from_secs(3), txs.rollback_all(&h, None, "quit")).await;
+        assert_eq!(one(&obs, &state).await, json!(0), "the healthy transaction was rolled back within the quit's time ({:?})", t0.elapsed());
+        // The quit's last step: the rollback is in the history once flush returns.
+        history::flush().await.unwrap();
+        let rows = history::list(HistoryQuery { conn_id: Some("t-quit".into()), search: Some("rollback".into()), ..Default::default() }).await.unwrap();
+        assert!(!rows.is_empty(), "the quit's rollback was not written");
+        link.cut();
+    }
+
+    /// Closing a connection whose server went silent (a reconnect, a disconnect) takes a few seconds; the other
+    /// connections' statements carry on meanwhile.
+    #[tokio::test]
+    #[ignore]
+    async fn closing_a_silent_connection_leaves_the_others_alone() {
+        history_on();
+        let direct = ConnConfig { id: "t-close".into(), name: "t-close".into(), engine: "postgres".into(), host: "127.0.0.1".into(), port: 55442, database: "assessments".into(), user: "loupe".into(), ssl: "require".into(), environment: Some("local".into()), ..Default::default() };
+        let link = Link::to(55442).await;
+        let silent = Arc::new(db::open(&ConnConfig { port: link.port, ..direct.clone() }, "assessments", "loupe-dev", 2).await.unwrap());
+        let app = Arc::new(App::default());
+        app.swap_session("silent", Some(silent.clone())).await;
+        app.swap_session("other", Some(Arc::new(db::open(&direct, "assessments", "loupe-dev", 2).await.unwrap()))).await;
+        // A statement holds one of the silent connection's pool connections when its server stops answering.
+        let (s, reg) = (silent.clone(), Registry::default());
+        let held = tokio::spawn(async move { db::execute(&s, &reg, "select pg_sleep(20)", "held", 30_000, 10, "query").await });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        link.freeze();
+        let a = app.clone();
+        let t0 = std::time::Instant::now();
+        let closing = tokio::spawn(async move { a.swap_session("silent", None).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let t1 = std::time::Instant::now();
+        let other = app.session("other").await.unwrap();
+        assert_eq!(one(&other, "select 1").await, json!(1));
+        let waited = t1.elapsed();
+        closing.await.unwrap();
+        assert!(waited < Duration::from_millis(500), "a statement on another connection waited {waited:?} for the close ({:?})", t0.elapsed());
+        held.abort();
+        link.cut();
     }
     /// The SQL workspace's result, read twice: collected, and streamed as JSON chunks the way the webview gets it.
     /// The streamed rows are the ones returned, so every check on them checks what the webview receives.

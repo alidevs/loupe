@@ -615,9 +615,7 @@ impl Mcp {
             self.end_session(&id).await;
         }
         let pools: Vec<Arc<Session>> = self.pools.lock().unwrap().drain().filter_map(|(_, c)| c.get().cloned()).collect();
-        for s in pools {
-            s.close().await;
-        }
+        futures_util::future::join_all(pools.iter().map(|s| s.close())).await;
         self.changed();
     }
 

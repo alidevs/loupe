@@ -86,6 +86,8 @@ enum Msg {
     List(HistoryQuery, oneshot::Sender<Res<Vec<HistoryEntry>>>),
     Clear(Option<i64>, oneshot::Sender<Res<u64>>),
     Configure(Retention, oneshot::Sender<Res<()>>),
+    /// Answered once everything sent before it is written.
+    Flush(oneshot::Sender<Res<()>>),
 }
 
 static TX: OnceLock<mpsc::UnboundedSender<Msg>> = OnceLock::new();
@@ -292,6 +294,11 @@ pub async fn configure(retention_days: u32, max_entries: u32) -> Res<()> {
     ask(|r| Msg::Configure(Retention { days: retention_days, max: max_entries }, r)).await
 }
 
+/// Waits until every entry recorded so far is written (on quit).
+pub async fn flush() -> Res<()> {
+    ask(Msg::Flush).await
+}
+
 /* The task that owns the file ----------------------------------------------- */
 
 async fn open(path: &PathBuf) -> Result<SqliteConnection, String> {
@@ -384,6 +391,9 @@ async fn actor(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Msg>) {
                     Ok(c) => prune(c, keep).await.map(|_| ()).map_err(DbError::from),
                     Err(e) => Err(DbError::new("db", e.clone())),
                 });
+            }
+            Msg::Flush(reply) => {
+                let _ = reply.send(Ok(()));
             }
         }
     }
