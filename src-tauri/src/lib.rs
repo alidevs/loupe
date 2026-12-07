@@ -634,10 +634,19 @@ async fn script_run(app: State<'_, App>, id: String, database: Option<String>, s
     script::run(&app.scripts, &cfg, &s, &pw, &app.running, &statements, &run_id, row_limit, Some(&app.dir()), &send).await
 }
 
-/// Script runs History keeps (Run Script's, and the Migration Runner's of Loupe 0.14), newest first.
+/// Script runs History lists (Run Script's, and the Migration Runner's of Loupe 0.14), newest first: the newest `limit`
+/// of a connection (or all) matching `search`, without their statements.
 #[tauri::command]
-fn script_runs(app: State<'_, App>) -> Vec<script::Record> {
-    script::runs(&app.dir())
+async fn script_runs(app: State<'_, App>, conn_id: Option<String>, search: Option<String>, limit: usize) -> Res<Vec<script::RunHead>> {
+    let dir = app.dir();
+    tokio::task::spawn_blocking(move || script::runs(&dir, conn_id.as_deref(), search.as_deref(), limit)).await.map_err(|e| DbError::new("db", e.to_string()))
+}
+
+/// One run History keeps, with its statements; None once it is no longer kept.
+#[tauri::command]
+async fn script_run_record(app: State<'_, App>, id: String) -> Res<Option<script::Record>> {
+    let dir = app.dir();
+    tokio::task::spawn_blocking(move || script::run_record(&dir, &id)).await.map_err(|e| DbError::new("db", e.to_string()))
 }
 
 /// One dashboard widget or dropdown query: read-only, bound variables, bounded on the server. Production gets a
@@ -834,7 +843,7 @@ pub fn run() {
             app.state::<App>().mcp.start(app.handle().clone(), dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
+        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
         .build(tauri::generate_context!())
         .expect("error while building Loupe")
         .run(|h, e| {

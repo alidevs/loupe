@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ComponentProps, PointerEvent, RefObject } from "react";
 import { create } from "zustand";
 import { ArrowClockwise, ArrowSquareOut, CaretDown, Gauge, ListBullets, Play, Stop, TextAlignLeft, TreeStructure } from "@phosphor-icons/react";
@@ -133,6 +133,34 @@ interface Batch {
 }
 
 const FATE: Record<ScriptFate, string> = { pending: "in transaction", committed: "committed", rolledBack: "rolled back", unknown: "outcome unknown" };
+
+/** Shows a running batch: what changed at most every 50 ms, the start and the end at once. Each showing is a new array
+ *  in which only the statements that changed are new objects, so a long batch costs per statement, not per statement
+ *  times its length. `b`'s steps are changed in place by the run; `touch` says which. */
+function showBatch(b: Batch, show: (b: Batch) => void) {
+  let steps = b.steps.map((s) => ({ ...s }));
+  const dirty = new Set<number>();
+  let timer = 0;
+  const flush = () => {
+    window.clearTimeout(timer);
+    timer = 0;
+    steps = steps.slice();
+    for (const i of dirty) steps[i] = { ...b.steps[i] };
+    dirty.clear();
+    show({ ...b, steps, script: b.script && { ...b.script } });
+  };
+  return {
+    touch(i: number) {
+      dirty.add(i);
+      timer ||= window.setTimeout(flush, 50);
+    },
+    /** Every statement, now. */
+    now() {
+      for (let i = 0; i < b.steps.length; i++) dirty.add(i);
+      flush();
+    },
+  };
+}
 const FATE_TEXT: Record<ScriptFate, string> = { pending: "In the script's open transaction: not committed yet.", committed: "Committed.", rolledBack: "Rolled back: not kept.", unknown: "Its outcome is unknown: check the database before running anything again." };
 const DIRECTIVE = "DELIMITER is a command of the mysql client, not SQL: Run Script follows it, and Smart Run sends statements only.";
 /** The delimiter in effect at `pos`: the last MySQL DELIMITER before it sets it. */
@@ -475,25 +503,48 @@ function stepNote(s: Step): string {
   return s.fate ? `${base} · ${FATE[s.fate]}` : base;
 }
 
-/** A batch above its shown result: the summary, one compact chip per statement, and the statement this result came from. */
-function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Batch; shown: Step; busy: Run | undefined; outcome: string | null; onPick: (i: number) => void; onReveal: (s: Step) => void }) {
-  const nav = useRef<HTMLDivElement>(null);
-  const pop = usePop();
-  const count = (s: StepStatus) => batch.steps.filter((x) => x.status === s).length;
-  const done = batch.steps.filter((s) => s.status !== "pending" && s.status !== "running").length;
-  const live = batch.ms == null;
-  const at = batch.steps.findIndex((s) => s.n === shown.n);
-  useEffect(() => {
-    nav.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [shown.n, batch.id]);
-  const chip = (s: Step, i: number) => (
-    <button key={s.n} role="tab" aria-selected={i === at} className={`bx-chip ${s.status} ${i === at ? "on" : ""}`} onClick={() => onPick(i)} data-tip={`Statement ${s.n}${s.ms != null ? ` · ${fmtMs(s.ms)}` : ""}\n${s.sql.slice(0, 300)}`}>
+/** One statement's chip. Memoized: while a batch runs, only the chips of the statements that changed are drawn again. */
+const Chip = memo(function Chip({ s, i, on, onPick }: { s: Step; i: number; on: boolean; onPick: (i: number) => void }) {
+  return (
+    <button role="tab" aria-selected={on} className={`bx-chip ${s.status} ${on ? "on" : ""}`} onClick={() => onPick(i)} data-tip={`Statement ${s.n}${s.ms != null ? ` · ${fmtMs(s.ms)}` : ""}\n${s.sql.slice(0, 300)}`}>
       <span className={`bx-dot ${s.status}`} />
       <span className="bx-n">{s.n}</span>
       <span className="bx-l">{s.label}</span>
       <span className="bx-m">{stepNote(s)}</span>
     </button>
   );
+});
+
+/** The chips of a batch around the one shown: at most CHIPS of them, so a long batch keeps a short row to lay out (the
+ *  page lays out every chip again each time one changes). The others are in the list of all statements, and ⌥← ⌥→ walk
+ *  them all. Drawn again only when a step or the one shown changes, not each time the page draws. */
+const CHIPS = 200;
+const Chips = memo(function Chips({ steps, at, onPick }: { steps: Step[]; at: number; onPick: (i: number) => void }) {
+  const from = Math.max(0, Math.min(at - CHIPS / 2, steps.length - CHIPS));
+  return steps.slice(from, from + CHIPS).map((s, k) => <Chip key={s.n} s={s} i={from + k} on={from + k === at} onPick={onPick} />);
+});
+
+/** A batch above its shown result: the summary, one compact chip per statement, and the statement this result came from. */
+function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Batch; shown: Step; busy: Run | undefined; outcome: string | null; onPick: (i: number) => void; onReveal: (s: Step) => void }) {
+  const nav = useRef<HTMLDivElement>(null);
+  const pop = usePop();
+  const pickRef = useRef(onPick);
+  pickRef.current = onPick;
+  const pick = useCallback((i: number) => pickRef.current(i), []);
+  // Every count in one pass over the statements.
+  const counts: Partial<Record<StepStatus, number>> = {};
+  const fates: Partial<Record<ScriptFate, number>> = {};
+  for (const s of batch.steps) {
+    counts[s.status] = (counts[s.status] ?? 0) + 1;
+    if (s.fate) fates[s.fate] = (fates[s.fate] ?? 0) + 1;
+  }
+  const count = (s: StepStatus) => counts[s] ?? 0;
+  const done = batch.steps.length - count("pending") - count("running");
+  const live = batch.ms == null;
+  const at = batch.steps.findIndex((s) => s.n === shown.n);
+  useEffect(() => {
+    nav.current?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [shown.n, batch.id]);
   return (
     <div className="bx">
       <div className="bx-sum">
@@ -505,7 +556,7 @@ function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Ba
         {count("handled") > 0 && <span className="bx-c handled">{count("handled")} handled by Loupe</span>}
         {count("unknown") > 0 && <span className="bx-c error">{count("unknown")} without an answer</span>}
         {batch.script && (["committed", "rolledBack", "unknown"] as const).map((f) => {
-          const n = batch.steps.filter((s) => s.fate === f).length;
+          const n = fates[f] ?? 0;
           return n > 0 && <span key={f} className={`bx-c fate-${f}`}>{n} {FATE[f]}</span>;
         })}
         {live && batch.script?.open && <span className="wm-pill warn">Transaction open</span>}
@@ -528,7 +579,7 @@ function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Ba
       </div>
       <div className="bx-row">
         <div className="bx-nav" role="tablist" aria-label="Results by statement" ref={nav}>
-          {batch.steps.map(chip)}
+          <Chips steps={batch.steps} at={at} onPick={pick} />
         </div>
         {batch.steps.length > 5 && (
           <button className="btn icon bx-all" aria-label="All statements" data-tip="All statements" onClick={pop.open}>
@@ -990,9 +1041,9 @@ export function SqlView() {
     const k = tk;
     if (tx) patchOpen(k, () => ({ busy: true }));
     // Wherever the view is: on screen, or kept for when it comes back. Nothing once the page is closed.
-    const put = () => {
-      if (loadSaved(key)?.tabs.some((t) => t.id === id)) setResults((x) => ({ ...x, [id]: { kind: "batch", batch: { ...b, steps: b.steps.map((s) => ({ ...s })) } } }));
-    };
+    const view = showBatch(b, (batch) => {
+      if (loadSaved(key)?.tabs.some((t) => t.id === id)) setResults((x) => ({ ...x, [id]: { kind: "batch", batch } }));
+    });
     const tint = (s: Step | null) => wsRef.current.active === id && ed.current?.runMarks(s ? [{ from: s.from, to: s.to, cls: "running" }] : []);
     setPick(({ [id]: _, ...rest }) => rest);
     let stop: string | null = null;
@@ -1009,7 +1060,7 @@ export function SqlView() {
         if (pieces[i].boundary && tx) {
           s.status = "handled";
           s.why = pieces[i].boundary === "begin" ? "Not sent: Loupe began the transaction in place of the script's own BEGIN." : "Not committed: Loupe does not send the script's COMMIT. Review the results, then choose Commit or Roll Back.";
-          put();
+          view.touch(i);
           continue;
         }
         const rid = requestId("sql");
@@ -1017,7 +1068,7 @@ export function SqlView() {
         s.status = "running";
         setRunning((r) => ({ ...r, [id]: { rid, t0, batch: { at: i, of: b.steps.length } } }));
         tint(s);
-        put();
+        view.touch(i);
         const untrack = track(conn.id, rid);
         const out = await exec("rows", s.sql, rid, t0, tx);
         untrack();
@@ -1039,11 +1090,11 @@ export function SqlView() {
         if (tx && out.kind === "error" && out.err.kind !== "busy") {
           settle({ txId: tx, connId: conn.id, outcome: "rolled back", reason: out.err.kind === "cancelled" ? "cancelled" : "error", message: "Rolled back." }, false);
         }
-        put();
+        view.touch(i);
       }
     } finally {
       b.ms = performance.now() - b.t0;
-      put();
+      view.now();
       tint(null);
       if (tx) patchOpen(k, () => ({ busy: false }));
       setRunning(({ [id]: _, ...rest }) => rest);
@@ -1118,39 +1169,46 @@ export function SqlView() {
     stopped.delete(tk);
     const rid = requestId("script");
     const b: Batch = { id: requestId("batch"), what: "script", t0: performance.now(), steps: ps.map((p) => ({ n: p.n, from: p.from, to: p.to, sql: p.sql, label: pieceLabel(p.sql, conn.engine), status: "pending" })), script: { open: false, summary: "" } };
-    const put = () => {
-      if (loadSaved(key)?.tabs.some((t) => t.id === id)) setResults((x) => ({ ...x, [id]: { kind: "batch", batch: { ...b, steps: b.steps.map((s) => ({ ...s })), script: b.script && { ...b.script } } } }));
-    };
     const tint = (s: Step | null) => wsRef.current.active === id && ed.current?.runMarks(s ? [{ from: s.from, to: s.to, cls: "running" }] : []);
-    setPick(({ [id]: _, ...rest }) => rest);
-    setRunning((r) => ({ ...r, [id]: { rid, t0: b.t0, batch: { at: 0, of: b.steps.length }, script: true } }));
-    put();
-    const untrack = track(conn.id, rid);
+    // The statement running, as the updates said it last; the page follows it when it shows the run.
+    let running = -1;
+    let shownAt = -1;
     // Channel messages can land after the answer: a late one adds the rows it carries and changes nothing else.
     let over = false;
+    const view = showBatch(b, (batch) => {
+      if (!loadSaved(key)?.tabs.some((t) => t.id === id)) return;
+      setResults((x) => ({ ...x, [id]: { kind: "batch", batch } }));
+      if (running >= 0 && running !== shownAt && !over) {
+        const at = (shownAt = running);
+        setRunning((r) => (r[id] ? { ...r, [id]: { ...r[id], batch: { at, of: b.steps.length } } } : r));
+        tint(b.steps[at]);
+      }
+    });
+    setPick(({ [id]: _, ...rest }) => rest);
+    setRunning((r) => ({ ...r, [id]: { rid, t0: b.t0, batch: { at: 0, of: b.steps.length }, script: true } }));
+    view.now();
+    const untrack = track(conn.id, rid);
     const apply = (u: ScriptUpdate) => {
       if (u.at != null && u.result) {
         const s = b.steps[u.at];
         const r = u.result;
         s.res = { kind: "ok", res: { ...r, rows: [] }, sql: s.sql, table: resultTable(r.columns), rows: toRows(r.columns, r.rows, null), from: null, keyed: null, script: true };
+        view.touch(u.at);
       }
-      if (over && !u.done) return put();
+      if (over && !u.done) return;
       over ||= u.done;
-      u.steps.forEach((x, i) => {
-        const s = b.steps[i];
+      // Only the statements that changed come with an update (`i`: their place), the last one with all of them.
+      for (const x of u.steps) {
+        const s = b.steps[x.i];
         s.status = x.status === "failed" ? "error" : x.status;
         s.fate = x.fate ?? undefined;
         s.ms = x.ms ?? undefined;
         s.why = x.note ?? undefined;
         if (x.error) s.res = { kind: "error", err: x.error, sql: s.sql, ms: x.ms ?? 0 };
-      });
-      b.script = { open: u.open, summary: u.summary };
-      const at = u.steps.findIndex((x) => x.status === "running");
-      if (at >= 0) {
-        setRunning((r) => (r[id] ? { ...r, [id]: { ...r[id], batch: { at, of: b.steps.length } } } : r));
-        tint(b.steps[at]);
+        if (x.status === "running") running = x.i;
+        view.touch(x.i);
       }
-      put();
+      b.script = { open: u.open, summary: u.summary };
     };
     try {
       apply(await api.scriptRun(conn.id, target, ps.map((p) => [p.n, p.sql]), rid, settings().rowLimit, apply));
@@ -1164,7 +1222,7 @@ export function SqlView() {
     } finally {
       untrack();
       b.ms = performance.now() - b.t0;
-      put();
+      view.now();
       tint(null);
       setRunning(({ [id]: _, ...rest }) => rest);
       inflight.delete(tk);

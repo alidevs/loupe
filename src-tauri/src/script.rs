@@ -503,6 +503,8 @@ enum Conn {
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Step {
+    /// Its place in the run: an update carries only the statements that changed since the one before, the last all.
+    pub i: usize,
     pub n: u32,
     pub effect: Effect,
     /// pending | running | ok | failed | cancelled | unknown (sent, no answer) | skipped
@@ -754,10 +756,9 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
         running.insert(rid.to_string(), cfg.id.clone());
     }
     let my = engine == "mysql";
-    let mut steps: Vec<Step> = stmts.iter().map(|(n, sql)| Step { n: *n, effect: kind(engine, sql).0, status: "pending", fate: None, ms: None, note: None, error: None }).collect();
+    let mut steps: Vec<Step> = stmts.iter().enumerate().map(|(i, (n, sql))| Step { i, n: *n, effect: kind(engine, sql).0, status: "pending", fate: None, ms: None, note: None, error: None }).collect();
     let mut t = Track::new(my, stmts.len());
     let mut journal = Journal::start(dir, rid, cfg, sess, targets, stmts);
-    journal.save(&steps, None);
     // Stoppable from the start: a Cancel while the connection opens is kept, and nothing runs. Stops and the watch go
     // over a second connection of the run's own (opened only when first needed).
     let killer = match engine {
@@ -766,7 +767,14 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
     };
     let reason = reg.add(rid, killer.clone(), 0, 24 * 3_600_000);
     let mut ended_open = None;
-    let send = |steps: &[Step], at: Option<usize>, result: Option<Rows>, open: bool| progress(&Update { steps: steps.to_vec(), at, result, open, done: false, summary: String::new() });
+    // What the page and the journal have of each statement: each update carries (and the journal adds) only the
+    // statements that changed since, so a run costs per statement, not per statement times its length.
+    let mut had: Vec<(&'static str, Option<Fate>)> = steps.iter().map(|s| (s.status, s.fate)).collect();
+    let mut send = |steps: &[Step], at: Option<usize>, result: Option<Rows>, open: bool, journal: &mut Journal| {
+        let changed: Vec<Step> = steps.iter().zip(had.iter_mut()).filter(|(s, h)| (s.status, s.fate) != **h).map(|(s, h)| (*h = (s.status, s.fate), s.clone()).1).collect();
+        journal.add(&changed);
+        progress(&Update { steps: changed, at, result, open, done: false, summary: String::new() });
+    };
     let out: Res<()> = async {
         let (mut conn, pid) = match connect(cfg, &sess.database, password).await {
             Ok(c) => c,
@@ -814,7 +822,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
                 _ => Some(false),
             };
             steps[i].status = "running";
-            send(&steps, None, None, t.in_tx());
+            send(&steps, None, None, t.in_tx(), &mut journal);
             let explicit = lex::scan(engine, sql).limit;
             let cap = if explicit { db::SAFETY_CAP } else { row_limit.clamp(1, db::SAFETY_CAP) };
             let (at, t0) = (history::now_ms(), Instant::now());
@@ -907,8 +915,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
             for (s, f) in steps.iter_mut().zip(&t.fates) {
                 s.fate = *f;
             }
-            journal.save(&steps, None);
-            send(&steps, Some(i), result, t.in_tx());
+            send(&steps, Some(i), result, t.in_tx(), &mut journal);
         }
         // The end: what is still pending is decided by the server's state, then the session closes.
         if !lost && !t.pending.is_empty() {
@@ -961,13 +968,13 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
             }
         } else {
             let u = Update { summary: format!("Not run: {}", e.message), steps, at: None, result: None, open: false, done: true };
-            journal.save(&u.steps, Some(&u.summary));
+            journal.finish(&u.steps, &u.summary);
             progress(&u);
             return Ok(u);
         }
     }
     let u = Update { summary: summary(&steps, ended_open), steps, at: None, result: None, open: false, done: true };
-    journal.save(&u.steps, Some(&u.summary));
+    journal.finish(&u.steps, &u.summary);
     progress(&u);
     Ok(u)
 }
@@ -1041,8 +1048,54 @@ fn run_files(dir: &Path) -> Vec<std::path::PathBuf> {
     files
 }
 
+/// Beside a running run's file: what each statement became, one line per change, in order. The run's file is written
+/// once at the start and once at the end; in between the run adds to this, so a run costs per statement, not per
+/// statement times its length. A Loupe that stops mid-run leaves both, which reading (read_run) puts together.
+fn steps_file(run: &Path) -> std::path::PathBuf {
+    run.with_extension("steps")
+}
+
+/// One line of a steps file.
+#[derive(Serialize, Deserialize)]
+struct StepLine {
+    i: usize,
+    effect: Effect,
+    status: String,
+    fate: Option<Fate>,
+    ms: Option<u64>,
+    note: Option<String>,
+    error: Option<String>,
+    code: Option<String>,
+}
+
+impl StepLine {
+    fn of(s: &Step) -> Self {
+        StepLine { i: s.i, effect: s.effect, status: s.status.into(), fate: s.fate, ms: s.ms, note: s.note.clone(), error: s.error.as_ref().map(|e| e.message.clone()), code: s.error.as_ref().and_then(|e| e.code.clone()) }
+    }
+    fn apply(self, rec: &mut Record) {
+        if let Some(r) = rec.steps.get_mut(self.i) {
+            (r.effect, r.status, r.fate, r.ms, r.note, r.error, r.code) = (Some(self.effect), self.status, self.fate, self.ms, self.note, self.error, self.code);
+        }
+    }
+}
+
+/// A run's file, with what its steps file adds when the run has not finished (running, or cut short).
+fn read_run(f: &Path) -> Option<Record> {
+    let mut rec: Record = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
+    if rec.state == "running" {
+        // A line cut short by a crash is the last one, and is left out.
+        for line in std::fs::read(steps_file(f)).unwrap_or_default().split(|b| *b == b'\n') {
+            if let Ok(l) = serde_json::from_slice::<StepLine>(line) {
+                l.apply(&mut rec);
+            }
+        }
+    }
+    Some(rec)
+}
+
 struct Journal {
     path: Option<std::path::PathBuf>,
+    steps: Option<std::fs::File>,
     rec: Record,
 }
 
@@ -1056,23 +1109,37 @@ impl Journal {
             let old = run_files(d);
             for f in old.iter().take((old.len() + 1).saturating_sub(KEEP_RUNS)) {
                 let _ = std::fs::remove_file(f);
+                let _ = std::fs::remove_file(steps_file(f));
             }
             let safe: String = rid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect();
             Some(d.join(RUNS_DIR).join(format!("{}-{safe}.json", rec.started_at)))
         });
-        Journal { path, rec }
+        let steps = path.as_deref().and_then(|p| {
+            write_atomic(p, &rec);
+            std::fs::File::create(steps_file(p)).ok()
+        });
+        Journal { path, steps, rec }
     }
-    /// Keep the steps as they are now; `summary` once the run is over.
-    fn save(&mut self, steps: &[Step], summary: Option<&str>) {
+    /// Keeps what these statements became (the ones that changed).
+    fn add(&mut self, changed: &[Step]) {
+        let Some(f) = &mut self.steps else { return };
+        let mut buf = Vec::new();
+        for s in changed {
+            serde_json::to_writer(&mut buf, &StepLine::of(s)).expect("a step serializes");
+            buf.push(b'\n');
+        }
+        let _ = std::io::Write::write_all(f, &buf);
+    }
+    /// The run is over: its file, whole, and the steps file goes.
+    fn finish(&mut self, steps: &[Step], summary: &str) {
         let Some(path) = &self.path else { return };
-        for (r, s) in self.rec.steps.iter_mut().zip(steps) {
-            (r.effect, r.status, r.fate, r.ms, r.note) = (Some(s.effect), s.status.into(), s.fate, s.ms, s.note.clone());
-            (r.error, r.code) = (s.error.as_ref().map(|e| e.message.clone()), s.error.as_ref().and_then(|e| e.code.clone()));
+        for s in steps {
+            StepLine::of(s).apply(&mut self.rec);
         }
-        if let Some(s) = summary {
-            (self.rec.summary, self.rec.state, self.rec.finished_at) = (s.into(), "finished".into(), Some(history::now_ms()));
-        }
+        (self.rec.summary, self.rec.state, self.rec.finished_at) = (summary.into(), "finished".into(), Some(history::now_ms()));
         write_atomic(path, &self.rec);
+        self.steps = None;
+        let _ = std::fs::remove_file(steps_file(path));
     }
 }
 
@@ -1081,7 +1148,7 @@ impl Journal {
 /// committed is not known.
 pub fn recover(dir: &Path) {
     for f in run_files(dir) {
-        let Some(mut rec) = std::fs::read(&f).ok().and_then(|b| serde_json::from_slice::<Record>(&b).ok()) else { continue };
+        let Some(mut rec) = read_run(&f) else { continue };
         if rec.state != "running" {
             continue;
         }
@@ -1109,17 +1176,72 @@ pub fn recover(dir: &Path) {
             None => "Loupe stopped during this run. Check the database before running anything again.".into(),
         };
         write_atomic(&f, &rec);
+        let _ = std::fs::remove_file(steps_file(&f));
     }
 }
 
-/// Every kept run, newest first: Run Script's, then (older) the Migration Runner's from migrations.json.
-pub fn runs(dir: &Path) -> Vec<Record> {
-    let mut all: Vec<Record> = run_files(dir).iter().filter_map(|f| serde_json::from_slice(&std::fs::read(f).ok()?).ok()).collect();
-    if let Some(old) = std::fs::read(dir.join("migrations.json")).ok().and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok()) {
-        all.extend(old.iter().filter_map(migration));
+/// A run as History lists it: its facts and outcome, without its statements (read with `run`).
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RunHead {
+    pub id: String,
+    pub kind: String,
+    pub conn_id: String,
+    pub conn_name: String,
+    pub environment: Option<String>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub state: String,
+    pub summary: String,
+    /// Statements in the run.
+    pub count: usize,
+    /// ok | bad (one failed or was cancelled) | unknown (one without an answer, or a change whose outcome is unknown) | interrupted
+    pub outcome: &'static str,
+}
+
+impl RunHead {
+    fn of(r: Record) -> Self {
+        let st = |f: &dyn Fn(&RecordStep) -> bool| r.steps.iter().any(f);
+        let outcome = if r.state == "interrupted" {
+            "interrupted"
+        } else if st(&|s| s.status == "unknown" || s.fate == Some(Fate::Unknown)) {
+            "unknown"
+        } else if st(&|s| s.status == "failed" || s.status == "cancelled") {
+            "bad"
+        } else {
+            "ok"
+        };
+        RunHead { count: r.steps.len(), outcome, id: r.id, kind: r.kind, conn_id: r.conn_id, conn_name: r.conn_name, environment: r.environment, started_at: r.started_at, finished_at: r.finished_at, state: r.state, summary: r.summary }
     }
-    all.sort_by_key(|r| std::cmp::Reverse(r.started_at));
-    all
+}
+
+/// Every kept run, newest first, read as they are reached: Run Script's, then (all older) the Migration Runner's from
+/// migrations.json.
+fn all_runs(dir: &Path) -> impl Iterator<Item = Record> + '_ {
+    let scripts = run_files(dir).into_iter().rev().filter_map(|f| read_run(&f));
+    let migrations = std::iter::once(()).flat_map(move |_| {
+        let mut old: Vec<Record> = std::fs::read(dir.join("migrations.json")).ok().and_then(|b| serde_json::from_slice::<Vec<Value>>(&b).ok()).unwrap_or_default().iter().filter_map(migration).collect();
+        old.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+        old
+    });
+    scripts.chain(migrations)
+}
+
+/// The newest `limit` runs of a connection (or all), whose summary or a statement contains `search` (any case). Only
+/// the runs up to the last one listed are read.
+pub fn runs(dir: &Path, conn_id: Option<&str>, search: Option<&str>, limit: usize) -> Vec<RunHead> {
+    let q = search.map(str::to_lowercase).filter(|q| !q.is_empty());
+    all_runs(dir)
+        .filter(|r| conn_id.is_none_or(|c| r.conn_id == c))
+        .filter(|r| q.as_ref().is_none_or(|q| r.summary.to_lowercase().contains(q) || r.steps.iter().any(|s| s.shape.to_lowercase().contains(q))))
+        .take(limit)
+        .map(RunHead::of)
+        .collect()
+}
+
+/// One run, with its statements.
+pub fn run_record(dir: &Path, id: &str) -> Option<Record> {
+    all_runs(dir).find(|r| r.id == id)
 }
 
 /// A Migration Runner journal (Loupe 0.14) as a Record. Its statements committed as they ran (MySQL DDL, autocommit).
@@ -1392,31 +1514,47 @@ mod tests {
         // migrations.json as Loupe 0.14 wrote it.
         let old = r#"[{"runId":"m1","connId":"c","connName":"Local","environment":"local","database":"shop","account":"loupe@%","startedAt":10,"finishedAt":20,"outcome":"partial","summary":"Statement 2 failed.","migrations":[],"steps":[{"n":1,"kind":"add-column","label":"ALTER TABLE `t` ADD COLUMN `c`","object":"shop.t","status":"applied","startedAt":11,"ms":5,"response":"OK, 0 rows affected","error":null,"verified":null},{"n":2,"kind":"insert","label":"INSERT INTO `h`","object":"shop.h","status":"failed","startedAt":12,"ms":1,"response":null,"error":{"code":"1062","message":"Duplicate entry","detail":null},"verified":null},{"n":3,"kind":"other","label":"USE `x`","object":"","status":"not-attempted","startedAt":null,"ms":null,"response":"Not attempted.","error":null,"verified":null,"effect":false}]}]"#;
         std::fs::write(dir.join("migrations.json"), old).unwrap();
-        let runs = runs(&dir);
+        let runs: Vec<Record> = all_runs(&dir).collect();
         assert_eq!(runs.len(), 1);
         let m = &runs[0];
         assert_eq!((m.kind.as_str(), m.database.as_str(), m.state.as_str()), ("migration", "shop", "finished"));
         assert_eq!(m.steps.iter().map(|s| (s.status.as_str(), s.fate)).collect::<Vec<_>>(), [("ok", Some(Committed)), ("failed", None), ("skipped", None)]);
         assert_eq!(m.steps[1].code.as_deref(), Some("1062"));
         assert_eq!(std::fs::read_to_string(dir.join("migrations.json")).unwrap(), old, "never written");
-        // A run Loupe stopped in the middle of: the next launch says so, and what it reached stays.
+        // A run Loupe stopped in the middle of: the next launch says so, and what it reached stays, with what its
+        // steps file adds (statement 2 started; a last line cut short by the crash is left out).
         std::fs::create_dir_all(dir.join(RUNS_DIR)).unwrap();
         let step = |n: u32, status: &str, fate: Option<Fate>| RecordStep { n, shape: "UPDATE t SET a = ?".into(), effect: Some(Effect::Change), status: status.into(), fate, ms: None, note: None, error: None, code: None };
-        let rec = Record { id: "r1".into(), kind: "script".into(), conn_id: "c".into(), conn_name: "Local".into(), environment: None, engine: "mysql".into(), database: "shop".into(), targets: vec!["shop".into()], started_at: 30, finished_at: None, state: "running".into(), summary: String::new(), steps: vec![step(1, "ok", Some(Pending)), step(2, "running", None), step(3, "pending", None)] };
-        write_atomic(&dir.join(RUNS_DIR).join("30-r1.json"), &rec);
+        let rec = Record { id: "r1".into(), kind: "script".into(), conn_id: "c".into(), conn_name: "Local".into(), environment: None, engine: "mysql".into(), database: "shop".into(), targets: vec!["shop".into()], started_at: 30, finished_at: None, state: "running".into(), summary: String::new(), steps: vec![step(1, "ok", Some(Pending)), step(2, "pending", None), step(3, "pending", None)] };
+        let file = dir.join(RUNS_DIR).join("30-r1.json");
+        write_atomic(&file, &rec);
+        std::fs::write(steps_file(&file), "{\"i\":1,\"effect\":\"change\",\"status\":\"running\",\"fate\":null,\"ms\":null,\"note\":null,\"error\":null,\"code\":null}\n{\"i\":1,\"effect\":\"change\",\"sta").unwrap();
+        assert_eq!(super::runs(&dir, None, None, 10).iter().map(|h| (h.id.as_str(), h.count, h.outcome)).collect::<Vec<_>>(), [("r1", 3, "ok"), ("m1", 3, "bad")]);
         recover(&dir);
-        let runs = super::runs(&dir);
+        assert!(!steps_file(&file).exists(), "put together into the run's file");
+        let runs: Vec<Record> = all_runs(&dir).collect();
         assert_eq!(runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["r1", "m1"], "newest first");
         let r = &runs[0];
         assert_eq!(r.state, "interrupted");
         assert_eq!(r.steps.iter().map(|s| (s.status.as_str(), s.fate)).collect::<Vec<_>>(), [("ok", Some(Unknown)), ("unknown", Some(Unknown)), ("skipped", None)]);
         assert!(r.summary.starts_with("Loupe stopped while statement 2 ran."), "{}", r.summary);
+        // History's list: newest first, by connection, by text, a page at a time; one run read whole.
+        assert_eq!(runs_ids(&dir, None, None, 1), ["r1"]);
+        assert_eq!(runs_ids(&dir, Some("c"), Some("2 FAILED"), 10), ["m1"], "the summary, any case");
+        assert_eq!(runs_ids(&dir, None, Some("set a ="), 10), ["r1"], "a statement's shape");
+        assert!(runs_ids(&dir, Some("other"), None, 10).is_empty());
+        assert_eq!(super::runs(&dir, None, None, 10)[0].outcome, "interrupted");
+        assert_eq!(run_record(&dir, "m1").unwrap().steps.len(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn runs_ids(dir: &Path, conn: Option<&str>, q: Option<&str>, limit: usize) -> Vec<String> {
+        super::runs(dir, conn, q, limit).into_iter().map(|h| h.id).collect()
     }
 
     #[test]
     fn summaries() {
-        let s = |status: &'static str, fate: Option<Fate>| Step { n: 0, effect: Effect::Change, status, fate, ms: None, note: None, error: None };
+        let s = |status: &'static str, fate: Option<Fate>| Step { i: 0, n: 0, effect: Effect::Change, status, fate, ms: None, note: None, error: None };
         let mut steps = vec![s("ok", Some(Committed)), s("ok", Some(RolledBack)), s("failed", None), s("skipped", None)];
         for (i, x) in steps.iter_mut().enumerate() {
             x.n = i as u32 + 1;
@@ -1491,7 +1629,7 @@ mod live {
         }
         /// The run History kept last.
         fn kept(&self) -> Record {
-            runs(&self.dir).into_iter().next().unwrap()
+            all_runs(&self.dir).next().unwrap()
         }
     }
     impl Drop for Lab {

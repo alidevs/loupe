@@ -288,6 +288,8 @@ export interface ScriptReview {
   blocked: string | null;
 }
 export interface ScriptStep {
+  /** Its place in the run (an update carries only the statements that changed; the last one all of them). */
+  i: number;
   n: number;
   effect: ScriptEffect;
   /** unknown: sent, and no answer came. */
@@ -324,6 +326,12 @@ export interface ScriptRecord {
   summary: string;
   steps: { n: number; shape: string; effect: ScriptEffect | null; status: ScriptStep["status"]; fate: ScriptFate | null; ms: number | null; note: string | null; error: string | null; code: string | null }[];
 }
+/** A run as History lists it: without its statements (scriptRunRecord reads them). */
+export type ScriptRunHead = Omit<ScriptRecord, "steps" | "engine" | "database" | "targets"> & {
+  count: number;
+  /** bad: a statement failed or was cancelled; unknown: one got no answer, or a change's outcome is unknown. */
+  outcome: "ok" | "bad" | "unknown" | "interrupted";
+};
 
 /* Explore column ------------------------------------------------------------ */
 /** One column of a table, read over the rows the Browse filter matches (see src-tauri/src/explore.rs). */
@@ -738,8 +746,10 @@ export const api = {
   /** Run a script as written, in order, on a connection of its own, with the database's own transactions; cancel(runId) stops it. */
   scriptRun: (id: string, database: string | null | undefined, statements: [number, string][], runId: string, rowLimit: number, onProgress: (u: ScriptUpdate) => void) =>
     call<ScriptUpdate>("script_run", { id, database, statements, runId, rowLimit, onStep: new Channel<ScriptUpdate>(onProgress) }),
-  /** Script runs History keeps, newest first. */
-  scriptRuns: () => call<ScriptRecord[]>("script_runs"),
+  /** Script runs History keeps, newest first: the newest `limit` of a connection (or all) whose summary or a statement contains `search`. */
+  scriptRuns: (connId: string | null, search: string, limit: number) => call<ScriptRunHead[]>("script_runs", { connId, search: search || null, limit }),
+  /** One kept run with its statements; null once it is no longer kept. */
+  scriptRunRecord: (id: string) => call<ScriptRecord | null>("script_run_record", { id }),
   /** Checks a filter-bar condition against the table without running it; rejects with position into `where`. */
   validateWhere: (id: string, schema: string, table: string, where: string) => call<void>("validate_where", { id, schema, table, where }),
   cancel: (requestId: string) => call<boolean>("cancel", { requestId }),

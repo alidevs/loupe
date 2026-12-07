@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CaretDown, Check, ClockCounterClockwise, Copy, MagnifyingGlass } from "@phosphor-icons/react";
-import { api, INTERNAL_ORIGINS, isDbError, type HistoryEntry, type HistoryQuery, type QueryOrigin, type ScriptFate, type ScriptRecord } from "../data/api";
+import { api, INTERNAL_ORIGINS, isDbError, type HistoryEntry, type HistoryQuery, type QueryOrigin, type ScriptFate, type ScriptRecord, type ScriptRunHead } from "../data/api";
 import { useLive } from "../data/live";
 import { settings } from "../data/settings";
 import { openConnectionTab } from "../data/tabs";
@@ -346,37 +346,62 @@ export function HistoryView() {
   );
 }
 
-type RunState = "ok" | "bad" | "unknown" | "interrupted";
+type RunState = ScriptRunHead["outcome"];
 const runState = (r: ScriptRecord): RunState =>
   r.state === "interrupted" ? "interrupted" : r.steps.some((s) => s.status === "unknown" || s.fate === "unknown") ? "unknown" : r.steps.some((s) => s.status === "failed" || s.status === "cancelled") ? "bad" : "ok";
 const RUN_TEXT: Record<RunState, string> = { ok: "Ran", bad: "Stopped", unknown: "Outcome unknown", interrupted: "Interrupted" };
+/** Runs listed at first, and added each time the list is scrolled to its end. */
+const RUNS_PAGE = 50;
 const STEP_TEXT: Record<ScriptRecord["steps"][number]["status"], string> = { ok: "Ran", failed: "Failed", cancelled: "Cancelled", unknown: "No answer", skipped: "Not run", pending: "Not run", running: "Running" };
 const STEP_DOT: Record<ScriptRecord["steps"][number]["status"], string> = { ok: "ok", failed: "bad", cancelled: "bad", unknown: "warn", skipped: "off", pending: "off", running: "warn" };
 const FATE: Record<ScriptFate, string> = { pending: "in transaction", committed: "committed", rolledBack: "rolled back", unknown: "outcome unknown" };
 const when = (at: number) => `${new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock(at).slice(0, 5)}`;
 
-/** Script runs (src-tauri/src/script.rs History): Run Script's, then the Migration Runner's of Loupe 0.14, newest first. */
+/** Script runs (src-tauri/src/script.rs History): Run Script's, then the Migration Runner's of Loupe 0.14, newest first.
+ *  The list holds each run's facts only; the selected run is read whole. */
 function ScriptRuns({ needle, connId }: { needle: string; connId: string | null }) {
   const configs = useLive((s) => s.configs);
-  const [runs, setRuns] = useState<ScriptRecord[] | null>(null);
+  const [runs, setRuns] = useState<ScriptRunHead[] | null>(null);
+  const [limit, setLimit] = useState(RUNS_PAGE);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<string | null>(null);
-  // A run in progress elsewhere updates on its own: on focus, and every few seconds while visible.
+  const [run, setRun] = useState<ScriptRecord | null>(null);
+  const gen = useRef(0);
+  useEffect(() => setLimit(RUNS_PAGE), [needle, connId]);
+  // A run in progress elsewhere updates on its own: on focus, and every few seconds while visible. Answers to an
+  // earlier filter are dropped.
   useEffect(() => {
+    const g = ++gen.current;
     const load = () => {
-      if (document.visibilityState === "visible") api.scriptRuns().then((r) => (setRuns(r), setError(null)), (e) => setError(isDbError(e) ? e.message : String(e)));
+      if (document.visibilityState !== "visible") return;
+      api.scriptRuns(connId, needle, limit).then(
+        (r) => g === gen.current && (setRuns(r), setError(null)),
+        (e) => g === gen.current && setError(isDbError(e) ? e.message : String(e)),
+      );
     };
-    load();
+    const soon = window.setTimeout(load, needle ? 150 : 0);
     const timer = window.setInterval(load, 5000);
     window.addEventListener("focus", load);
     return () => {
+      window.clearTimeout(soon);
       window.clearInterval(timer);
       window.removeEventListener("focus", load);
     };
-  }, []);
-  const q = needle.toLowerCase();
-  const shown = (runs ?? []).filter((r) => (!connId || r.connId === connId) && (!q || r.summary.toLowerCase().includes(q) || r.steps.some((s) => s.shape.toLowerCase().includes(q))));
-  const run = shown.find((r) => r.id === sel) ?? null;
+  }, [connId, needle, limit]);
+  const head = runs?.find((r) => r.id === sel) ?? null;
+  // The selected run, read again while it runs or when it ends.
+  useEffect(() => {
+    if (!head) return setRun(null);
+    let live = true;
+    api.scriptRunRecord(head.id).then((r) => live && setRun(r), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [head?.id, head?.state, head?.finishedAt, head?.state === "running" && runs]);
+  const onScroll = (ev: React.UIEvent<HTMLDivElement>) => {
+    const el = ev.currentTarget;
+    if (runs && runs.length >= limit && el.scrollTop + el.clientHeight >= el.scrollHeight - 300) setLimit(limit + RUNS_PAGE);
+  };
   return (
     <div className="hv-body">
       <div className="hv-listwrap">
@@ -389,9 +414,9 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
           <span />
           <span>Outcome</span>
         </div>
-        <div className="hv-list" tabIndex={0}>
-          {shown.map((r) => {
-            const st = runState(r);
+        <div className="hv-list" tabIndex={0} onScroll={onScroll}>
+          {(runs ?? []).map((r) => {
+            const st = r.outcome;
             return (
               <button key={r.id} className={`hv-cols hv-runs hv-row${st === "ok" ? "" : " failed"}${r.id === sel ? " on" : ""}`} onClick={() => setSel(r.id)}>
                 <span className="hv-time mono" data-tip={`${full(r.startedAt)}\n${relative(r.startedAt)}`}>
@@ -403,26 +428,26 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
                 </span>
                 <span className="hv-origin">{r.kind === "migration" ? "Migration Runner" : "Run Script"}</span>
                 <span className="hv-ms mono">{r.finishedAt ? took(r.finishedAt - r.startedAt) : ""}</span>
-                <span className="hv-n mono">{grouped(r.steps.length)}</span>
+                <span className="hv-n mono">{grouped(r.count)}</span>
                 <span className={`hv-dot ${st === "ok" ? "ok" : st === "bad" ? "bad" : "warn"}`} data-tip={RUN_TEXT[st]} />
                 <span className="hv-sql">{r.summary || "Running…"}</span>
               </button>
             );
           })}
-          {!shown.length && (
+          {!runs?.length && (
             <div className="hv-empty">
               <ClockCounterClockwise size={22} />
-              {error ? <p className="hv-fail">{error}</p> : !runs ? <p>Loading</p> : runs.length ? <p>No script runs match these filters.</p> : <p>Scripts you run with Run Script show up here, with what each statement did.</p>}
+              {error ? <p className="hv-fail">{error}</p> : !runs ? <p>Loading</p> : needle || connId ? <p>No script runs match these filters.</p> : <p>Scripts you run with Run Script show up here, with what each statement did.</p>}
             </div>
           )}
         </div>
       </div>
       <aside className="hv-detail selectable">
-        {run ? (
+        {run && run.id === sel ? (
           <RunDetail r={run} removed={!configs.some((c) => c.id === run.connId)} />
         ) : (
           <div className="hv-empty">
-            <p>Select a run to read what each statement did.</p>
+            <p>{head ? "Loading" : "Select a run to read what each statement did."}</p>
           </div>
         )}
       </aside>
