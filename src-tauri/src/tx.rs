@@ -380,10 +380,13 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
         }
     }
     if todo.is_empty() {
+        out.tables.sort();
+        out.tables.dedup();
         return Ok(out);
     }
     // Each table with its first trigger (MySQL shows triggers only to an account with the TRIGGER privilege, checked
-    // below) and the account's active roles (MySQL 8), in one round trip per table: schema, name, type, engine, trigger.
+    // below) and the account's active roles, in one round trip per table: schema, name, type, engine, trigger, roles.
+    // MySQL 5.7 has no roles: there the version comment leaves `coalesce(null)`.
     type Found = (String, String, String, Option<String>, Option<String>);
     type Row = (String, String, String, Option<String>, Option<String>, Option<String>);
     let mut found: Vec<((String, String), Vec<Found>)> = vec![];
@@ -392,7 +395,7 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
         let rows: Vec<Row> = sqlx::query_as(
             "select cast(t.table_schema as char), cast(t.table_name as char), cast(t.table_type as char), cast(t.engine as char), \
                     (select cast(g.trigger_name as char) from information_schema.triggers g where g.event_object_schema = t.table_schema and g.event_object_table = t.table_name limit 1), \
-                    cast(current_role() as char) \
+                    coalesce(null /*!80000 , cast(current_role() as char) */) \
                from information_schema.tables t where lower(t.table_schema) = lower(?) and lower(t.table_name) = lower(?)",
         )
         .bind(&s)
@@ -1562,8 +1565,10 @@ mod live {
         assert_eq!((e.rows.len(), e.truncated), (3, true));
         let e = run("select id from t order by id", 5).await.unwrap();
         assert_eq!((e.rows.len(), e.truncated), (5, true));
-        // A write after a capped read copies every row.
+        // A write after a capped read copies every row, and any statement but a capped read runs without the cap.
         assert_eq!(run("insert into t2 select id, v from t", 3).await.unwrap().affected, 10);
+        run("set @l = @@session.sql_select_limit", 3).await.unwrap();
+        assert_eq!(run("select cast(@l as char)", 3).await.unwrap().rows[0][0], serde_json::json!("18446744073709551615"));
         let e = run("select id from t2", 4).await.unwrap();
         assert_eq!((e.rows.len(), e.truncated), (4, true));
         // A read after a capped read that calls a function: the catalog is read whole, and f12 is found.
@@ -1580,8 +1585,13 @@ mod live {
         root.execute("set session lock_wait_timeout = 2").await.unwrap();
         let e = root.execute("create trigger m3_lab.tg before update on m3_lab.t for each row set new.v = new.v").await.unwrap_err();
         assert!(e.to_string().contains("Lock wait timeout"), "{e}");
+        // Checked once: with TRIGGER taken away (MySQL would hide t's triggers now), t's next change runs, as nothing can
+        // have changed t meanwhile; t2, which this transaction has not changed, is checked and refused.
+        root.execute("revoke trigger on m3_lab.* from m3_rw").await.unwrap();
         assert_eq!(run("update t set v = v + 1 where id = 2").await.unwrap().affected, 1);
-        txs.rollback(&h, &t, "user").await.unwrap().unwrap();
+        let e = run("update t2 set v = 0 where id = 1").await.unwrap_err();
+        assert!(e.message.contains("Cannot check m3_lab.t2 for triggers"), "{}", e.message);
+        root.execute("grant trigger on m3_lab.* to m3_rw").await.unwrap();
         // Once it ends, the trigger can be added, and the next transaction's first change sees it.
         root.execute("create trigger m3_lab.tg before update on m3_lab.t for each row set new.v = new.v").await.unwrap();
         let t2 = txs.open(&h, &cfg, sess.clone(), "m3-rw", 60_000).await.unwrap().tx_id;
