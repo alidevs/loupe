@@ -68,14 +68,28 @@ struct App {
     quitting: std::sync::atomic::AtomicBool,
 }
 
-/// Quitting or closing the window with Write Mode transactions open is held and the window asked ("quit-requested"):
-/// it names them and rolls them back first, or keeps working. Returns whether the quit was held.
+/// Quitting or closing the window is held and the window asked ("quit-requested"): it saves the query text typed in the
+/// last moment, and with Write Mode transactions open names them and rolls them back first, or keeps working; then it
+/// quits (quit_app). Returns whether the quit was held.
 fn hold_quit(h: &tauri::AppHandle) -> bool {
+    use std::sync::atomic::Ordering::SeqCst;
     let app = h.state::<App>();
-    if app.quitting.load(std::sync::atomic::Ordering::SeqCst) || (!app.txs.any() && !app.scripts.any_running()) {
+    if app.quitting.load(SeqCst) {
         return false;
     }
     let _ = h.emit("quit-requested", ());
+    if !app.txs.any() && !app.scripts.any_running() {
+        // Nothing to ask: a window that does not answer (hung, or still loading) never keeps Loupe from quitting.
+        let h = h.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            let app = h.state::<App>();
+            if !app.quitting.load(SeqCst) && !app.txs.any() && !app.scripts.any_running() {
+                app.quitting.store(true, SeqCst);
+                h.exit(0);
+            }
+        });
+    }
     true
 }
 

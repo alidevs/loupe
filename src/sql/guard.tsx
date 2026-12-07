@@ -8,6 +8,7 @@ import { ArrowCounterClockwise } from "@phosphor-icons/react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../data/api";
+import { flush as flushQueries } from "../data/queries";
 import { onDiscardCheck, useLive } from "../data/live";
 import { queryName, queryTarget, scriptsRunning } from "../views/SqlView";
 import { useStore } from "../store";
@@ -45,10 +46,12 @@ export function confirmDiscard(conns: string[] | null, doing: string): Promise<b
 
 onDiscardCheck(confirmDiscard);
 
-// Quitting (⌘Q, the Dock, closing the window) with transactions open or a script running: the backend holds the quit
-// and asks here. A running script is never abandoned mid-statement: the quit is simply not done, and the page says so.
+// Quitting (⌘Q, the Dock, closing the window): the backend holds the quit and asks here. The query text typed in the
+// last moment is saved first (data/queries.ts flush). With transactions open the page asks; a running script is never
+// abandoned mid-statement: the quit is simply not done, and the page says so.
 if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
   void listen("quit-requested", async () => {
+    await flushQueries();
     if (scriptsRunning()) return useStore.getState().notify("A script is running. Cancel it, or let it finish, before quitting Loupe.");
     if (await confirmDiscard(null, "Quitting Loupe")) await invoke("quit_app");
   });

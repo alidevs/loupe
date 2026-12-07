@@ -158,5 +158,11 @@ export function saveViewsSoon(key: string) {
   }, 800);
 }
 
-// A reload (the crash screen's, or ⌘R) or quit sends what is not saved yet.
+/** Sends every entry not saved yet and waits for its save, at most `ms` (quitting: src/sql/guard.tsx). */
+export async function flush(ms = 2000) {
+  memory.forEach((s, key) => persist(key, s));
+  await Promise.race([Promise.all(chains.values()), new Promise((r) => setTimeout(r, ms))]);
+}
+
+// A reload (the crash screen's, or ⌘R) sends what is not saved yet. Quitting does not reach the page: see flush.
 window.addEventListener("pagehide", () => memory.forEach((s, key) => persist(key, s)));
