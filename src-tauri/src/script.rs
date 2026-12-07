@@ -1034,11 +1034,14 @@ fn shape(engine: &str, sql: &str) -> String {
     }
 }
 
-fn write_atomic(path: &Path, rec: &Record) {
+/// Whether the record is now on disk, whole.
+fn write_atomic(path: &Path, rec: &Record) -> bool {
     let tmp = path.with_extension("tmp");
-    if std::fs::write(&tmp, serde_json::to_vec(rec).expect("record serializes")).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
+    let ok = std::fs::write(&tmp, serde_json::to_vec(rec).expect("record serializes")).and_then(|_| std::fs::rename(&tmp, path)).is_ok();
+    if !ok {
         let _ = std::fs::remove_file(&tmp);
     }
+    ok
 }
 
 /// The run files, oldest first (their names start with the run's start time).
@@ -1079,12 +1082,15 @@ impl StepLine {
     }
 }
 
-/// A run's file, with what its steps file adds when the run has not finished (running, or cut short).
+/// A run's file, with what its steps file adds when the run has not finished (running, or cut short). The steps file is
+/// read first: the run's end writes its file whole and only then removes the steps file, so a steps file found gone
+/// means the file read after it is the finished one.
 fn read_run(f: &Path) -> Option<Record> {
+    let steps = std::fs::read(steps_file(f)).unwrap_or_default();
     let mut rec: Record = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
     if rec.state == "running" {
         // A line cut short by a crash is the last one, and is left out.
-        for line in std::fs::read(steps_file(f)).unwrap_or_default().split(|b| *b == b'\n') {
+        for line in steps.split(|b| *b == b'\n') {
             if let Ok(l) = serde_json::from_slice::<StepLine>(line) {
                 l.apply(&mut rec);
             }
@@ -1132,14 +1138,21 @@ impl Journal {
     }
     /// The run is over: its file, whole, and the steps file goes.
     fn finish(&mut self, steps: &[Step], summary: &str) {
-        let Some(path) = &self.path else { return };
+        if self.path.is_none() {
+            return;
+        }
         for s in steps {
             StepLine::of(s).apply(&mut self.rec);
         }
         (self.rec.summary, self.rec.state, self.rec.finished_at) = (summary.into(), "finished".into(), Some(history::now_ms()));
-        write_atomic(path, &self.rec);
-        self.steps = None;
-        let _ = std::fs::remove_file(steps_file(path));
+        // The steps file keeps the end too, until the run's file holds it: if that write fails, the next launch still
+        // reads what each statement became.
+        self.add(steps);
+        let Some(path) = &self.path else { return };
+        if write_atomic(path, &self.rec) {
+            self.steps = None;
+            let _ = std::fs::remove_file(steps_file(path));
+        }
     }
 }
 
@@ -1175,8 +1188,9 @@ pub fn recover(dir: &Path) {
             Some(n) => format!("Loupe stopped while statement {n} ran. Check the database before running anything again."),
             None => "Loupe stopped during this run. Check the database before running anything again.".into(),
         };
-        write_atomic(&f, &rec);
-        let _ = std::fs::remove_file(steps_file(&f));
+        if write_atomic(&f, &rec) {
+            let _ = std::fs::remove_file(steps_file(&f));
+        }
     }
 }
 
@@ -1625,7 +1639,30 @@ mod live {
         async fn run_stmts(&self, stmts: &[(u32, String)], rid: &str) -> (Update, Vec<Update>) {
             let seen = Mutex::new(vec![]);
             let u = run(&self.scripts, &self.cfg, &self.sess, self.pw, &self.reg, stmts, rid, 100, Some(&self.dir), &|u| seen.lock().unwrap().push(u.clone())).await.unwrap();
-            (u, seen.into_inner().unwrap())
+            let seen = seen.into_inner().unwrap();
+            self.same_everywhere(rid, &u, &seen);
+            (u, seen)
+        }
+        /// Every run's answer, what History keeps of it, and what the page put together from its updates (each carries
+        /// only what changed) agree. The page's picture may lag only where the run's end decides: statements never
+        /// reached become skipped, one left running unknown, and changes still pending get their fate.
+        fn same_everywhere(&self, rid: &str, u: &Update, seen: &[Update]) {
+            let kept = run_record(&self.dir, rid).expect("History keeps the run");
+            let k: Vec<(&str, Option<Fate>, Option<&str>)> = kept.steps.iter().map(|s| (s.status.as_str(), s.fate, s.note.as_deref())).collect();
+            let w: Vec<(&str, Option<Fate>, Option<&str>)> = u.steps.iter().map(|s| (s.status, s.fate, s.note.as_deref())).collect();
+            assert_eq!(k, w, "History keeps what the run answered");
+            assert_eq!((kept.state.as_str(), kept.summary.as_str()), ("finished", u.summary.as_str()));
+            assert!(!steps_file(&self.dir.join(RUNS_DIR).join(format!("{}-{rid}.json", kept.started_at))).exists(), "the steps file goes at the end");
+            let mut page: Vec<(&str, Option<Fate>)> = vec![("pending", None); u.steps.len()];
+            for x in seen.iter().filter(|x| !x.done) {
+                for s in &x.steps {
+                    page[s.i] = (s.status, s.fate);
+                }
+            }
+            for (p, s) in page.iter().zip(&u.steps) {
+                let status = p.0 == s.status || (p.0 == "pending" && s.status == "skipped") || (p.0 == "running" && s.status == "unknown");
+                assert!(status && (p.1 == s.fate || matches!(p.1, None | Some(Fate::Pending))), "statement {}: the page had {p:?}, the run ended {:?}", s.n, (s.status, s.fate));
+            }
         }
         /// The run History kept last.
         fn kept(&self) -> Record {
@@ -1979,6 +2016,24 @@ mod live {
         // One script per connection.
         let e = run(&lab.scripts, &lab.cfg, &lab.sess, lab.pw, &lab.reg, &[(1, "SELECT 1".into())], "second", 10, None, &|_| {}).await.unwrap_err();
         assert!(e.message.contains("already running"), "{}", e.message);
+        // Loupe killed now leaves the run's file and its steps file as they are (both written as the run goes): the run
+        // reads as it stands, and the next launch marks it interrupted, the statement running unknown, and the change
+        // still in its transaction unknown too.
+        let crashed = std::env::temp_dir().join(format!("loupe-crashed-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(crashed.join(RUNS_DIR)).unwrap();
+        for f in std::fs::read_dir(lab.dir.join(RUNS_DIR)).unwrap().flatten() {
+            std::fs::copy(f.path(), crashed.join(RUNS_DIR).join(f.file_name())).unwrap();
+        }
+        let mid = run_record(&crashed, "cancel-me").unwrap();
+        assert_eq!((mid.state.as_str(), mid.steps.iter().map(|s| s.status.as_str()).collect::<Vec<_>>()), ("running", vec!["ok", "ok", "running", "pending"]));
+        assert_eq!(mid.steps[1].fate, Some(Pending));
+        recover(&crashed);
+        let r = run_record(&crashed, "cancel-me").unwrap();
+        assert_eq!(r.state, "interrupted");
+        assert_eq!(r.steps.iter().map(|s| (s.status.as_str(), s.fate)).collect::<Vec<_>>(), [("ok", None), ("ok", Some(Unknown)), ("unknown", Some(Unknown)), ("skipped", None)]);
+        assert!(r.summary.starts_with("Loupe stopped while statement 3 ran."), "{}", r.summary);
+        assert!(std::fs::read_dir(crashed.join(RUNS_DIR)).unwrap().flatten().all(|f| f.path().extension().is_some_and(|x| x == "json")), "put together, the steps file goes");
+        std::fs::remove_dir_all(&crashed).unwrap();
         let t0 = Instant::now();
         assert!(lab.reg.cancel("cancel-me", "cancelled").await);
         let (u, _) = run_c.await.unwrap();

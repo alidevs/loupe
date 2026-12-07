@@ -398,10 +398,12 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
       live = false;
     };
   }, [head?.id, head?.state, head?.finishedAt, head?.state === "running" && runs]);
-  const onScroll = (ev: React.UIEvent<HTMLDivElement>) => {
-    const el = ev.currentTarget;
-    if (runs && runs.length >= limit && el.scrollTop + el.clientHeight >= el.scrollHeight - 300) setLimit(limit + RUNS_PAGE);
+  // More runs are read when the list is scrolled near its end, or when it does not fill its pane (a tall window).
+  const list = useRef<HTMLDivElement>(null);
+  const more = (el: HTMLDivElement | null) => {
+    if (el && runs && runs.length >= limit && el.scrollTop + el.clientHeight >= el.scrollHeight - 300) setLimit(limit + RUNS_PAGE);
   };
+  useEffect(() => more(list.current), [runs]);
   return (
     <div className="hv-body">
       <div className="hv-listwrap">
@@ -414,7 +416,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
           <span />
           <span>Outcome</span>
         </div>
-        <div className="hv-list" tabIndex={0} onScroll={onScroll}>
+        <div className="hv-list" tabIndex={0} ref={list} onScroll={(e) => more(e.currentTarget)}>
           {(runs ?? []).map((r) => {
             const st = r.outcome;
             return (

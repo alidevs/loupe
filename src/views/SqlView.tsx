@@ -1047,6 +1047,7 @@ export function SqlView() {
     const tint = (s: Step | null) => wsRef.current.active === id && ed.current?.runMarks(s ? [{ from: s.from, to: s.to, cls: "running" }] : []);
     setPick(({ [id]: _, ...rest }) => rest);
     let stop: string | null = null;
+    view.now();
     try {
       for (let i = 0; i < b.steps.length; i++) {
         const s = b.steps[i];
