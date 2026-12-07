@@ -346,7 +346,8 @@ pub struct AgentSession {
     pub id: String,
     pub client_id: String,
     pub kind: String,
-    /// The process that started the bridge, as found by Loupe (not as the client describes itself).
+    /// The program that started the bridge (its executable's path), as found by Loupe, not as the client describes
+    /// itself. A record for the user, not a check: any program running as the user can start the bridge.
     pub launcher: String,
     pub pid: i32,
     pub started: i64,
@@ -364,6 +365,9 @@ pub struct Running {
     pub sql: Option<String>,
     pub write: bool,
     pub started: i64,
+    /// Cancelled when Loupe stops the statement (its session ended, its permission narrowed, the user cancelled it),
+    /// also before it reaches the server: Agent::tracked watches it until the statement is stopped there.
+    pub stop: CancellationToken,
 }
 
 #[derive(Default)]
@@ -617,15 +621,33 @@ impl Mcp {
         self.changed();
     }
 
+    /// Whether a session may act now: it is still registered, AI Access is on and its client is still set up. Checked
+    /// when a call arrives, while it waits for a slot, right before its statement runs and right before a write commits.
+    pub(crate) fn current(&self, session_id: &str, client_id: &str) -> bool {
+        let live = self.sessions.lock().unwrap().contains_key(session_id);
+        let p = self.policy();
+        live && p.enabled && p.clients.iter().any(|c| c.id == client_id)
+    }
+
+    /// End a session: its calls are cancelled, whether their statements are on the server yet or not (writes roll back).
     pub async fn end_session(&self, id: &str) -> bool {
         let Some(s) = self.sessions.lock().unwrap().remove(id) else { return false };
         s.ct.cancel();
-        let rids: Vec<String> = self.running.lock().unwrap().iter().filter(|(_, r)| r.session_id == id).map(|(k, _)| k.clone()).collect();
-        for rid in rids {
-            self.reg.cancel(&rid, "cancelled").await;
-        }
+        self.cancel_running(|_, r| r.session_id == id);
+        // Calls waiting for a concurrency slot look again, and find the session gone.
+        self.freed.notify_waiters();
         self.changed();
         true
+    }
+
+    /// Stop the agent statements `which` picks (by request id and what is running); returns how many. Each one's
+    /// tracked call stops it on the server as soon as it is there, and never starts one not yet started.
+    pub(crate) fn cancel_running(&self, which: impl Fn(&str, &Running) -> bool) -> usize {
+        let stop: Vec<CancellationToken> = self.running.lock().unwrap().iter().filter(|(k, r)| which(k, r)).map(|(_, r)| r.stop.clone()).collect();
+        for t in &stop {
+            t.cancel();
+        }
+        stop.len()
     }
 
     async fn record(&self, e: audit::Entry) {
@@ -722,11 +744,16 @@ impl Mcp {
     }
 
     async fn stop_running(&self, conn_id: &str, which: impl Fn(&Running) -> bool) {
-        let stop: Vec<String> = self.running.lock().unwrap().iter().filter(|(_, r)| r.conn_id == conn_id && which(r)).map(|(k, _)| k.clone()).collect();
-        for rid in stop {
-            self.reg.cancel(&rid, "cancelled").await;
-        }
+        self.cancel_running(|_, r| r.conn_id == conn_id && which(r));
     }
+}
+
+/// A registered session of client `client_id`, as server::accept leaves one, and the agent that speaks for it.
+#[cfg(test)]
+pub(crate) fn test_session(m: &Mcp, client_id: &str, launcher: &str) -> tools::Agent {
+    let id = uuid::Uuid::new_v4().to_string();
+    m.sessions.lock().unwrap().insert(id.clone(), AgentSession { id: id.clone(), client_id: client_id.into(), kind: "omp".into(), launcher: launcher.into(), pid: 0, started: now_ms(), ct: CancellationToken::new() });
+    tools::Agent { m: m.clone(), session_id: id, client_id: client_id.into(), kind: "omp".into(), launcher: launcher.into() }
 }
 
 /* Tauri commands ---------------------------------------------------------------------------------------------- */
@@ -858,10 +885,7 @@ pub async fn mcp_set_exports(h: tauri::AppHandle, on: bool, production: bool) ->
     m.save(|p| (p.exports, p.production_exports) = to)?;
     // Exports the switches no longer allow stop now; their partial files are deleted.
     let (p, conns) = (m.policy(), settings::load(&m.dir()).unwrap_or_default());
-    let stop: Vec<String> = m.running.lock().unwrap().iter().filter(|(_, r)| r.tool == "export" && !conns.iter().any(|c| c.id == r.conn_id && p.exports_on(c))).map(|(k, _)| k.clone()).collect();
-    for rid in stop {
-        m.reg.cancel(&rid, "cancelled").await;
-    }
+    m.cancel_running(|_, r| r.tool == "export" && !conns.iter().any(|c| c.id == r.conn_id && p.exports_on(c)));
     for (what, a, b) in [("Export results to files", from.0, to.0), ("Export Production results", from.1, to.1)] {
         if a != b {
             m.record(audit::Entry { at: now_ms(), client_id: "loupe".into(), client_name: "Loupe".into(), tool: "permission".into(), operation: format!("{what}: {} → {}", word(a), word(b)), status: "ok", message: Some("Changed in Settings".into()), ..Default::default() }).await;
@@ -966,7 +990,7 @@ pub async fn mcp_end_session(h: tauri::AppHandle, id: String) -> bool {
 
 #[tauri::command]
 pub async fn mcp_cancel(h: tauri::AppHandle, id: String) -> bool {
-    mcp(&h).reg.cancel(&id, "cancelled").await
+    mcp(&h).cancel_running(|k, _| k == id) > 0
 }
 
 #[tauri::command]

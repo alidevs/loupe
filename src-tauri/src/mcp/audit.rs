@@ -12,6 +12,9 @@ pub struct Entry {
     pub at: i64,
     pub client_id: String,
     pub client_name: String,
+    /// The executable that started the agent's bridge, as macOS reports it (server::launcher). A record for the user:
+    /// any program running as the user can start the bridge, so it says what did, not who was allowed to.
+    pub launcher: Option<String>,
     pub session_id: String,
     pub conn_id: Option<String>,
     pub conn_name: Option<String>,
@@ -47,6 +50,7 @@ pub struct Activity {
     pub at: i64,
     pub client_id: String,
     pub client_name: String,
+    pub launcher: Option<String>,
     pub session_id: String,
     pub conn_id: Option<String>,
     pub conn_name: Option<String>,
@@ -76,14 +80,20 @@ pub async fn open(dir: &Path) -> Res<SqlitePool> {
     )
     .execute(&pool)
     .await?;
+    // Added in 0.15.5; earlier entries have none.
+    let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('activity')").fetch_all(&pool).await?;
+    if !columns.iter().any(|c| c == "launcher") {
+        sqlx::query("ALTER TABLE activity ADD COLUMN launcher TEXT").execute(&pool).await?;
+    }
     Ok(pool)
 }
 
 pub async fn insert(pool: &SqlitePool, e: &Entry) -> Res<()> {
-    sqlx::query("INSERT INTO activity (at, client_id, client_name, session_id, conn_id, conn_name, environment, tool, operation, sql, ms, row_count, affected, status, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    sqlx::query("INSERT INTO activity (at, client_id, client_name, launcher, session_id, conn_id, conn_name, environment, tool, operation, sql, ms, row_count, affected, status, message) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .bind(e.at)
         .bind(&e.client_id)
         .bind(&e.client_name)
+        .bind(&e.launcher)
         .bind(&e.session_id)
         .bind(&e.conn_id)
         .bind(&e.conn_name)
@@ -102,10 +112,10 @@ pub async fn insert(pool: &SqlitePool, e: &Entry) -> Res<()> {
 }
 
 pub async fn list(pool: &SqlitePool, q: &Query) -> Res<Vec<Activity>> {
-    let mut b: QueryBuilder<Sqlite> = QueryBuilder::new("SELECT id, at, client_id, client_name, session_id, conn_id, conn_name, environment, tool, operation, sql, ms, row_count, affected, status, message FROM activity WHERE 1 = 1");
+    let mut b: QueryBuilder<Sqlite> = QueryBuilder::new("SELECT id, at, client_id, client_name, session_id, conn_id, conn_name, environment, tool, operation, sql, ms, row_count, affected, status, message, launcher FROM activity WHERE 1 = 1");
     if let Some(s) = q.search.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         let like = format!("%{}%", s.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        b.push(" AND (sql LIKE ").push_bind(like.clone()).push(" ESCAPE '\\' OR conn_name LIKE ").push_bind(like.clone()).push(" ESCAPE '\\' OR message LIKE ").push_bind(like).push(" ESCAPE '\\')");
+        b.push(" AND (sql LIKE ").push_bind(like.clone()).push(" ESCAPE '\\' OR conn_name LIKE ").push_bind(like.clone()).push(" ESCAPE '\\' OR message LIKE ").push_bind(like.clone()).push(" ESCAPE '\\' OR launcher LIKE ").push_bind(like).push(" ESCAPE '\\')");
     }
     if let Some(v) = &q.client_id {
         b.push(" AND client_id = ").push_bind(v.clone());
@@ -143,6 +153,7 @@ pub async fn list(pool: &SqlitePool, q: &Query) -> Res<Vec<Activity>> {
             affected: r.get(13),
             status: r.get(14),
             message: r.get(15),
+            launcher: r.get(16),
         })
         .collect())
 }

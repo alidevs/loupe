@@ -23,6 +23,8 @@ pub struct Agent {
     pub session_id: String,
     pub client_id: String,
     pub kind: String,
+    /// What started the bridge (AgentSession::launcher), kept with each operation in AI Activity.
+    pub launcher: String,
 }
 
 const INSTRUCTIONS: &str = "Loupe gives this agent access to the databases its user enabled in Loupe (Settings → AI Access). \
@@ -38,6 +40,8 @@ Every change names the revision it is based on; a change from an older revision 
 /// How long a call waits for a free slot when the agents' concurrency limit is reached, before it is told Busy. Short:
 /// it comes on top of the call's own time limit, and the whole call must answer before the client gives up on it.
 const SLOT_WAIT: Duration = Duration::from_secs(5);
+/// A call from a session that may no longer act (Mcp::current).
+const REVOKED: &str = "Permission denied: this Loupe client was revoked, AI Access was turned off, or its session ended. Set the client up again in Loupe → Settings → AI Access.";
 /// The most tables one describe_table call takes.
 const MAX_DESCRIBE: usize = 50;
 
@@ -197,7 +201,7 @@ pub(super) struct Done {
 /// A refusal or failure, with what is known about it for the audit.
 pub(super) struct Fail {
     pub(super) message: String,
-    status: &'static str,
+    pub(super) status: &'static str,
     conn: Option<ConnConfig>,
     operation: String,
     sql: Option<String>,
@@ -446,7 +450,7 @@ fn text_param(name: String, value: String) -> ParamIn {
 }
 
 impl Agent {
-    async fn call(&self, tool: &str, args: &Map<String, Value>, ct: CancellationToken) -> Result<Value, String> {
+    pub(super) async fn call(&self, tool: &str, args: &Map<String, Value>, ct: CancellationToken) -> Result<Value, String> {
         let (at, t0) = (now_ms(), Instant::now());
         let r = self.dispatch(tool, args, &ct).await;
         let (done, out, server) = match r {
@@ -474,6 +478,7 @@ impl Agent {
                 at,
                 client_id: self.client_id.clone(),
                 client_name: label(&self.kind).into(),
+                launcher: Some(self.launcher.clone()).filter(|l| !l.is_empty()),
                 session_id: self.session_id.clone(),
                 conn_id: conn.map(|c| c.id.clone()),
                 conn_name: conn.map(|c| c.name.clone()),
@@ -530,6 +535,8 @@ impl Agent {
             let freed = self.m.freed.notified();
             tokio::pin!(freed);
             freed.as_mut().enable();
+            // A session ended meanwhile (its client revoked, AI Access turned off) wakes its waiting calls: they end here.
+            self.current().map_err(|f| f.on(cfg))?;
             {
                 let l = self.m.policy().limits;
                 let mut s = self.m.slots.lock().unwrap();
@@ -545,6 +552,18 @@ impl Agent {
             }
             let _ = tokio::time::timeout_at(until, freed).await;
         }
+    }
+
+    /// This session may act now (Mcp::current). A session whose client is gone is ended here as well.
+    pub(super) fn current(&self) -> Result<(), Fail> {
+        if self.m.current(&self.session_id, &self.client_id) {
+            return Ok(());
+        }
+        if self.m.sessions.lock().unwrap().contains_key(&self.session_id) && !self.m.policy().clients.iter().any(|c| c.id == self.client_id) {
+            let (m, id) = (self.m.clone(), self.session_id.clone());
+            tokio::spawn(async move { m.end_session(&id).await });
+        }
+        Err(Fail::new("blocked", REVOKED))
     }
 
     /// The agents' session on this connection and database, opened within the connection's time limit. An opening
@@ -574,22 +593,39 @@ impl Agent {
 
     /// Run `work` as a tracked statement: listed as running, cancellable from Loupe or by the agent. An agent that stopped
     /// waiting (it cancelled the call, or its bridge went away and the session ended) gets nothing started, and work it
-    /// leaves running is stopped as soon as it reaches the server.
+    /// leaves running is stopped as soon as it reaches the server. Listed first, then authorized again (the session, its
+    /// client, the connection's permission): a revocation or a narrower permission either comes before that look and
+    /// refuses the statement, or comes after it and finds the statement listed, and stops it.
     #[allow(clippy::too_many_arguments)] // what the running list shows, and the work itself
     pub(super) async fn tracked<T>(&self, cfg: &ConnConfig, tool: &str, op: &str, sql: Option<&str>, write: bool, ct: &CancellationToken, work: impl Future<Output = Result<T, DbError>>, rid: &str) -> Result<T, Fail> {
+        let with_sql = |f: Fail| if let Some(s) = sql { f.sql(op, s) } else { f };
         if ct.is_cancelled() {
-            let f = Fail::new("cancelled", "The agent stopped waiting for this call, so nothing was started.").on(cfg);
-            return Err(if let Some(s) = sql { f.sql(op, s) } else { f });
+            return Err(with_sql(Fail::new("cancelled", "The agent stopped waiting for this call, so nothing was started.").on(cfg)));
         }
+        let stop = CancellationToken::new();
         self.m.running.lock().unwrap().insert(
             rid.to_string(),
-            Running { session_id: self.session_id.clone(), conn_id: cfg.id.clone(), conn_name: cfg.name.clone(), environment: cfg.environment.clone(), tool: tool.into(), operation: op.into(), sql: sql.map(|s| crate::history::redact(s, &cfg.engine).into_owned()), write, started: now_ms() },
+            Running { session_id: self.session_id.clone(), conn_id: cfg.id.clone(), conn_name: cfg.name.clone(), environment: cfg.environment.clone(), tool: tool.into(), operation: op.into(), sql: sql.map(|s| crate::history::redact(s, &cfg.engine).into_owned()), write, started: now_ms(), stop: stop.clone() },
         );
+        let p = self.m.policy();
+        let now = p.permission(&cfg.id);
+        let refused = match self.current() {
+            Err(f) => Some(f),
+            Ok(()) if !p.enabled || now == Permission::Off || (write && now != Permission::Write) => Some(Fail::new("blocked", format!("Permission denied: AI access to {} changed before the statement ran, so it was not started.", cfg.name))),
+            Ok(()) => None,
+        };
+        if let Some(f) = refused {
+            self.m.running.lock().unwrap().remove(rid);
+            return Err(with_sql(f.on(cfg)));
+        }
         self.m.changed();
         let watch = {
             let (reg, rid, ct) = (self.m.reg.clone(), rid.to_string(), ct.clone());
             tokio::spawn(async move {
-                ct.cancelled().await;
+                tokio::select! {
+                    _ = ct.cancelled() => {}
+                    _ = stop.cancelled() => {}
+                }
                 // The statement is known to the registry only once its connection is open (and an export's plan is made):
                 // a cancel before that would be lost, so it is asked again until it lands. Aborted when the work ends.
                 while !reg.cancel(&rid, "cancelled").await {
@@ -603,22 +639,23 @@ impl Agent {
         self.m.changed();
         out.map_err(|e| {
             let mut f = Fail::from(e).on(cfg);
-            // Stopped because the user narrowed the permission meanwhile: say so, not just "cancelled".
+            // Stopped because the user narrowed the permission or revoked the client meanwhile: say so, not just "cancelled".
             let p = self.m.policy();
             let now = p.permission(&cfg.id);
-            if f.status == "cancelled" && (!p.enabled || now == Permission::Off || (write && now != Permission::Write)) {
+            let undone = if write { " and rolled back" } else { "" };
+            if f.status == "cancelled" && !self.m.current(&self.session_id, &self.client_id) {
                 f.status = "blocked";
-                f.message = format!("Permission denied: AI access to {} changed while the statement ran, so it was stopped{}.", cfg.name, if write { " and rolled back" } else { "" });
+                f.message = format!("Permission denied: this Loupe client was revoked or its session ended while the statement ran, so it was stopped{undone}.");
+            } else if f.status == "cancelled" && (!p.enabled || now == Permission::Off || (write && now != Permission::Write)) {
+                f.status = "blocked";
+                f.message = format!("Permission denied: AI access to {} changed while the statement ran, so it was stopped{undone}.", cfg.name);
             }
-            if let Some(s) = sql {
-                f.sql(op, s)
-            } else {
-                f
-            }
+            with_sql(f)
         })
     }
 
     async fn dispatch(&self, tool: &str, args: &Map<String, Value>, ct: &CancellationToken) -> Result<(Value, Done), Fail> {
+        self.current()?;
         let meta = |cfg: &ConnConfig, op: &str, rows: usize| Done { conn: Some(cfg.clone()), operation: op.into(), rows: Some(rows as u64), status: "ok", ..Default::default() };
         if tool == "list_connections" {
             let p = self.m.policy();
@@ -805,16 +842,9 @@ impl Agent {
                 } else {
                     let h = self.m.handle.get().ok_or_else(|| Fail::new("error", "Loupe is starting."))?;
                     let pw = h.state::<crate::App>().password(&cfg.id, None).map_err(|e| Fail::from(e).on(&cfg))?;
-                    let (m, id, class) = (self.m.clone(), cfg.id.clone(), v.class);
-                    // Asked again right before COMMIT: the permission or the saved connection may have changed meanwhile.
-                    let allowed = move || {
-                        let p = m.policy();
-                        let cfg = settings::load(&m.dir())?.into_iter().find(|c| c.id == id).ok_or_else(|| DbError::input("Permission denied: the connection was removed."))?;
-                        if !p.enabled || super::authorize(p.permission(&id), &cfg, class).is_err() {
-                            return Err(DbError::input("Permission denied: writes were turned off for this connection while the statement ran, so it was rolled back."));
-                        }
-                        Ok(())
-                    };
+                    let (agent, id, class) = (self.clone(), cfg.id.clone(), v.class);
+                    // Asked again right before COMMIT: the client, the permission or the saved connection may have changed meanwhile.
+                    let allowed = move || agent.may_commit(&id, class);
                     let work = exec::write(&cfg, &s, &pw, &self.m.reg, sql, &params, v.class == guard::Class::Schema, cap, &rid, timeout_ms, allowed);
                     self.tracked(&cfg, tool, &v.op, Some(sql), true, ct, work, &rid).await
                 };
@@ -1035,6 +1065,20 @@ impl Agent {
         Ok((out, Done { conn: Some(cfg.clone()), operation: "OPEN IN EDITOR".into(), status: "ok", message: Some(message), ..Default::default() }))
     }
 
+    /// A write may commit now: this session may still act, AI Access is on, and the connection (still saved) still
+    /// allows the statement's class. Asked right before COMMIT; an Err rolls the write back.
+    pub(super) fn may_commit(&self, conn_id: &str, class: guard::Class) -> Result<(), DbError> {
+        if !self.m.current(&self.session_id, &self.client_id) {
+            return Err(DbError::input("Permission denied: this Loupe client was revoked or its session ended while the statement ran, so it was rolled back."));
+        }
+        let p = self.m.policy();
+        let cfg = settings::load(&self.m.dir())?.into_iter().find(|c| c.id == conn_id).ok_or_else(|| DbError::input("Permission denied: the connection was removed."))?;
+        if !p.enabled || super::authorize(p.permission(conn_id), &cfg, class).is_err() {
+            return Err(DbError::input("Permission denied: writes were turned off for this connection while the statement ran, so it was rolled back."));
+        }
+        Ok(())
+    }
+
     fn result(&self, cfg: &ConnConfig, op: &str, sql: &str, e: Exec, budget: usize, write: bool) -> (Value, Done) {
         let returned = e.rows.len();
         let (rows, cut) = fit(e.rows, budget);
@@ -1216,10 +1260,11 @@ mod tests {
         m.save(|p| {
             p.enabled = true;
             p.permissions.insert("c".into(), Permission::Read);
+            p.clients.push(super::super::Client { id: "k".into(), kind: "omp".into(), created_at: 1 });
         })
         .unwrap();
         let _ = m.audit.set(audit::open(&dir).await.unwrap());
-        let agent = Agent { m: m.clone(), session_id: "s".into(), client_id: "k".into(), kind: "omp".into() };
+        let agent = super::super::test_session(&m, "k", "/opt/homebrew/bin/omp");
         let args = json!({ "connection": "Shop", "sql": "/* token sk-live-123 */ update users set password = 'hunter2' where national_id = 1098765432 and email = $1", "params": { "e": "a@b.sa" } });
         let out = agent.call("execute_query", args.as_object().unwrap(), CancellationToken::new()).await;
         assert!(out.unwrap_err().contains("read-only"), "refused, and recorded");
@@ -1227,6 +1272,7 @@ mod tests {
         let a = &rows[0];
         assert_eq!(a.sql.as_deref(), Some("/* … */ update users set password = ? where national_id = ? and email = $1"));
         assert_eq!((a.status.as_str(), a.operation.as_str(), a.tool.as_str(), a.conn_name.as_deref(), a.client_name.as_str()), ("blocked", "UPDATE", "execute_query", Some("Shop"), "OMP"));
+        assert_eq!(a.launcher.as_deref(), Some("/opt/homebrew/bin/omp"), "what started the bridge is kept with the operation");
         let kept = format!("{:?} {:?}", a.sql, a.message);
         for secret in ["sk-live", "hunter2", "1098765432", "a@b.sa"] {
             assert!(!kept.contains(secret), "{secret} in {kept}");
@@ -1267,9 +1313,10 @@ mod tests {
         m.save(|p| {
             p.enabled = true;
             p.permissions.insert(cfg.id.clone(), Permission::Read);
+            p.clients.push(super::super::Client { id: "c".into(), kind: "omp".into(), created_at: 1 });
         })
         .unwrap();
-        let agent = Agent { m, session_id: "s".into(), client_id: "c".into(), kind: "omp".into() };
+        let agent = super::super::test_session(&m, "c", "");
         let dir = std::env::temp_dir().join(format!("loupe-exp-{}", uuid::Uuid::new_v4()));
         let files = || std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
         // generate_series in the select list streams (in FROM it would first be written whole to a temporary file).
@@ -1339,5 +1386,74 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&home).unwrap();
         s.close().await;
+    }
+
+    /// GHSA-3qqj-cvwm-pxxm: revoking a client while its statements are on the server stops them there: the read ends,
+    /// the write rolls back (nothing is committed). Against the dev Postgres (`docker compose -f dev/docker-compose.yml
+    /// up -d`); `cargo test mcp::tools -- --ignored`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore]
+    async fn a_revocation_stops_statements_already_on_the_server() {
+        use sqlx::{Connection, Executor};
+        let cfg = ConnConfig { id: "t-revoke".into(), name: "t".into(), engine: "postgres".into(), host: "127.0.0.1".into(), port: 55442, database: "assessments".into(), user: "loupe".into(), ssl: "require".into(), environment: Some("local".into()), ..Default::default() };
+        let admin_cfg = ConnConfig { user: "postgres".into(), ..cfg.clone() };
+        let mut admin = sqlx::PgConnection::connect_with(&db::pg_options(&admin_cfg, "assessments", "postgres-dev")).await.unwrap();
+        admin.execute("begin read write; drop table if exists loupe_revoke_lab; create table loupe_revoke_lab (x int); grant select, insert on loupe_revoke_lab to loupe; commit").await.unwrap();
+        let home = std::env::temp_dir().join(format!("loupe-revoke-{}", uuid::Uuid::new_v4()));
+        let m = Mcp::default();
+        *m.dir.lock().unwrap() = home.clone();
+        settings::store(&home, std::slice::from_ref(&cfg)).unwrap();
+        m.session_writes.lock().unwrap().insert(cfg.id.clone());
+        m.save(|p| {
+            p.enabled = true;
+            p.permissions.insert(cfg.id.clone(), Permission::Write);
+            p.clients.extend([super::super::Client { id: "r".into(), kind: "omp".into(), created_at: 1 }, super::super::Client { id: "w".into(), kind: "omp".into(), created_at: 1 }]);
+        })
+        .unwrap();
+        let s = Arc::new(crate::db::open_as(&cfg, "assessments", "loupe-dev", 2, true).await.unwrap());
+        // The agent's statements sleeping on the server (the dev database runs nothing else as loupe that sleeps).
+        async fn sleeping(admin: &mut sqlx::PgConnection) -> i64 {
+            sqlx::query_scalar("select count(*) from pg_stat_activity where usename = 'loupe' and wait_event = 'PgSleep'").fetch_one(admin).await.unwrap()
+        }
+
+        let reader = super::super::test_session(&m, "r", "");
+        let rid = uuid::Uuid::new_v4().to_string();
+        let read = tokio::spawn({
+            let (agent, cfg, s, rid) = (reader.clone(), cfg.clone(), s.clone(), rid.clone());
+            async move {
+                let work = exec::read(&s, &agent.m.reg, "select pg_sleep(30)", &[], 1, &rid, 60_000);
+                agent.tracked(&cfg, "execute_query", "SELECT", Some("select pg_sleep(30)"), false, &CancellationToken::new(), work, &rid).await.map(|_| ()).map_err(|f| (f.status, f.message))
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(sleeping(&mut admin).await, 1, "the read is on the server");
+        super::super::clients::forget(&m, "r").await.unwrap();
+        let (status, message) = tokio::time::timeout(Duration::from_secs(10), read).await.expect("stopped within seconds").unwrap().unwrap_err();
+        assert_eq!(status, "blocked", "{message}");
+        assert!(message.contains("revoked"), "{message}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(sleeping(&mut admin).await, 0, "nothing left running");
+
+        let writer = super::super::test_session(&m, "w", "");
+        let rid = uuid::Uuid::new_v4().to_string();
+        let write = tokio::spawn({
+            let (agent, cfg, s, rid) = (writer.clone(), cfg.clone(), s.clone(), rid.clone());
+            async move {
+                let check = agent.clone();
+                let work = exec::write(&cfg, &s, "loupe-dev", &agent.m.reg, "insert into loupe_revoke_lab select 7 from pg_sleep(30)", &[], false, 10, &rid, 60_000, move || check.may_commit("t-revoke", guard::Class::Write));
+                agent.tracked(&cfg, "execute_query", "INSERT", Some("insert"), true, &CancellationToken::new(), work, &rid).await.map(|_| ()).map_err(|f| (f.status, f.message))
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(sleeping(&mut admin).await, 1, "the write is on the server");
+        super::super::clients::forget(&m, "w").await.unwrap();
+        let (status, message) = tokio::time::timeout(Duration::from_secs(10), write).await.expect("stopped within seconds").unwrap().unwrap_err();
+        assert_eq!(status, "blocked", "{message}");
+        assert!(message.contains("rolled back"), "{message}");
+        let rows: i64 = sqlx::query_scalar("select count(*) from loupe_revoke_lab").fetch_one(&mut admin).await.unwrap();
+        assert_eq!(rows, 0, "nothing committed");
+        admin.execute("begin read write; drop table loupe_revoke_lab; commit").await.unwrap();
+        s.close().await;
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

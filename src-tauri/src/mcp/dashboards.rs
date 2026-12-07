@@ -190,6 +190,7 @@ impl Agent {
 
     /// Changing dashboards is allowed now. Asked before the change and again right before it is saved.
     fn may_manage(&self, cfg: &ConnConfig) -> Result<(), Fail> {
+        self.current().map_err(|f| f.on(cfg))?;
         let p = self.m.policy();
         if !p.enabled || p.permission(&cfg.id) == Permission::Off {
             return Err(Fail::new("blocked", format!("Permission denied: {} is no longer available to agents.", cfg.name)).on(cfg));

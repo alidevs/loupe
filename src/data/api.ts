@@ -631,6 +631,8 @@ export interface AiActivity {
   at: number;
   clientId: string;
   clientName: string;
+  /** The executable that started the agent's bridge, as macOS reports it; null for entries before 0.15.5. */
+  launcher: string | null;
   sessionId: string;
   connId: string | null;
   connName: string | null;

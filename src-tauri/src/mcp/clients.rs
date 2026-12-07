@@ -268,12 +268,7 @@ pub async fn mcp_revoke(h: tauri::AppHandle, kind: String) -> Res<Vec<Status>> {
     let m = mcp(&h);
     let kind = known(&kind)?;
     let Some(c) = m.policy().clients.into_iter().find(|c| c.kind == kind) else { return Ok(statuses(&m)) };
-    m.save(|p| p.clients.retain(|x| x.id != c.id))?;
-    m.secrets.lock().unwrap().remove(&c.id);
-    let sessions: Vec<String> = m.sessions.lock().unwrap().values().filter(|s| s.client_id == c.id).map(|s| s.id.clone()).collect();
-    for s in sessions {
-        m.end_session(&s).await;
-    }
+    forget(&m, &c.id).await?;
     // The identity is already gone from mcp.json, so the client cannot connect whatever happens here; a secret the
     // Keychain refuses to delete (an item made by an earlier build) is left behind unused.
     if let Err(e) = settings::delete_password(&server::secret_account(&c.id)) {
@@ -283,6 +278,19 @@ pub async fn mcp_revoke(h: tauri::AppHandle, kind: String) -> Res<Vec<Status>> {
     let id = c.id.clone();
     tauri::async_runtime::spawn_blocking(move || uninstall(kind, &id)).await.map_err(|e| DbError::input(e.to_string()))??;
     Ok(statuses(&m))
+}
+
+/// The part of a revocation agents can race: the client leaves mcp.json first, then every session it has is ended (their
+/// statements cancelled, writes rolled back). A session registering meanwhile looks the client up again after it is
+/// registered (server::accept), so it is either ended here or refused there.
+pub(super) async fn forget(m: &Mcp, id: &str) -> Res<()> {
+    m.save(|p| p.clients.retain(|x| x.id != id))?;
+    m.secrets.lock().unwrap().remove(id);
+    let sessions: Vec<String> = m.sessions.lock().unwrap().values().filter(|s| s.client_id == id).map(|s| s.id.clone()).collect();
+    for s in sessions {
+        m.end_session(&s).await;
+    }
+    Ok(())
 }
 
 /// Just enough JSON-with-comments handling to read these files and to replace one member without disturbing the rest.

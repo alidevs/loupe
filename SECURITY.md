@@ -33,14 +33,19 @@ The `rsa` and `libsqlite3-sys` fixes need SQLx 0.9, a larger upgrade planned as 
 
 - Reading or extracting saved passwords or Loupe MCP client secrets.
 - Running a write where Loupe promised a read-only execution, or bypassing a Production confirmation.
-- Loupe MCP: an agent reaching a connection it was not granted, writing without a Read & write grant, or another
-  local user or process using Loupe's socket.
+- Loupe MCP: an agent reaching a connection it was not granted, writing without a Read & write grant, getting a
+  statement Loupe refuses for agents past its checks, keeping access after its client is revoked, or another local
+  user using Loupe's socket.
 - SQL shown to the user that differs from the SQL that runs.
 - Code execution through content Loupe displays (query results, JSON, plans, imported files).
 
 ## Out of scope
 
-- What an agent does with a terminal or with credentials it finds elsewhere; database functions with side effects
-  called by a permitted read. The [security model](docs/security.md#loupe-mcp) calls these guard rails, not a sandbox.
+- What an agent does with a terminal or with credentials it finds elsewhere; side effects of database functions,
+  views or extensions that Loupe does not refuse, called by a permitted read. The
+  [security model](docs/security.md#loupe-mcp) calls these guard rails, not a sandbox.
+- Programs running as your own macOS user. Loupe MCP's boundary is your account: any program you run can start the
+  bridge an agent uses, and so has the access you gave your agents while Loupe is open, as it could drive the agent
+  itself (see [the security model](docs/security.md#loupe-mcp)).
 - Attacks that need administrator access to the Mac or an already compromised user account.
 - Vulnerabilities in a database server itself.

@@ -406,6 +406,12 @@ function Detail({ e }: { e: AiActivity }) {
         </dd>
         <dt>Agent</dt>
         <dd>{e.clientName}</dd>
+        {e.launcher && (
+          <>
+            <dt>Started by</dt>
+            <dd className="mono">{e.launcher}</dd>
+          </>
+        )}
         <dt>Connection</dt>
         <dd>
           {e.connName ? (
