@@ -258,7 +258,7 @@ pub async fn write(cfg: &ConnConfig, sess: &Session, password: &str, reg: &Regis
                 if !schema {
                     c.execute("START TRANSACTION READ WRITE").await?;
                     // MySQL only rolls back what its storage engine logs: prove the change is undoable first.
-                    tx::my_guard(&mut c, &sql[..end], true, Some(&sess.database)).await?;
+                    tx::my_guard(&mut c, &sql[..end], true, Some(&sess.database), None).await?;
                 }
                 if schema {
                     allowed()?;

@@ -33,6 +33,11 @@ pub struct Tx {
     last: Mutex<Instant>,
     /// MySQL: the transaction's default database, which USE changes (for my_guard's unqualified names).
     db: Mutex<Option<String>>,
+    /// MySQL: the tables its changes ran on, checked once (my_guard's `held`).
+    held: Mutex<Held>,
+    /// MySQL: the row cap (sql_select_limit) its session has now; None: the server's default. Set only when a statement
+    /// needs another, so reads in a row cost no extra round trips; every statement still runs under the cap it needs.
+    limit: Mutex<Option<usize>>,
 }
 
 #[derive(Default, Clone)]
@@ -299,15 +304,31 @@ fn plural(n: usize, w: &str) -> String {
 /// a change Roll Back could not undo. A metadata read the server refuses is a refusal too (the change cannot be
 /// checked); a lost connection is an error, not a verdict.
 ///
-/// Ok is the write's target tables as the catalog names them (none for anything else).
-pub async fn my_guard(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<&str>) -> Res<Vec<(String, String)>> {
-    my_guarded(c, sql, write, db).await.map_err(|e| match e.kind {
+/// Ok is the write's target tables as the catalog names them (none for anything else), and the ones checked now.
+///
+/// `held`: the tables this transaction already changed, as the statement names them (`checked` from an earlier
+/// statement): nothing of them is read again. The transaction holds a metadata lock on each of them until it ends, so no
+/// other session can add a trigger, change the engine, or replace the table with a view meanwhile (all of which need an
+/// exclusive lock), and what was checked still holds.
+pub async fn my_guard(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<&str>, held: Option<&Held>) -> Res<Checked> {
+    my_guarded(c, sql, write, db, held).await.map_err(|e| match e.kind {
         "db" => DbError::input(format!("MySQL did not let this account read the metadata Loupe needs to check this statement ({}), so it cannot promise that Roll Back undoes it.", e.message)),
         _ => e,
     })
 }
 
-async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<&str>) -> Res<Vec<(String, String)>> {
+/// A table as a statement names it (database, table), and the tables of the catalog it was checked as.
+pub type Held = HashMap<(String, String), Vec<(String, String)>>;
+
+/// What my_guard found: the write's target tables as the catalog names them, and what it checked now (for `held`, once
+/// the statement has run).
+#[derive(Default, Debug)]
+pub struct Checked {
+    pub tables: Vec<(String, String)>,
+    pub fresh: Held,
+}
+
+async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<&str>, held: Option<&Held>) -> Res<Checked> {
     let refuse = |m: String| DbError::input(m);
     let db = db.filter(|d| !d.is_empty()).map(str::to_string);
     let calls = lex::my_calls(sql);
@@ -326,7 +347,7 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
         }
     }
     if !write {
-        return Ok(vec![]);
+        return Ok(Checked::default());
     }
     let no_db = || refuse("This statement names a table without its database, and the transaction has no default database. Write it as database.table, or put USE database before it.".into());
     let mut tables: Vec<(String, String)> = vec![];
@@ -350,19 +371,35 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
     }
     tables.sort();
     tables.dedup();
-    // What this account may do, with its active roles (MySQL 8) expanded, from the server's own grants.
-    let roles: Option<String> = sqlx::query_scalar::<_, Option<String>>("select cast(current_role() as char)").fetch_one(&mut *c).await.ok().flatten().filter(|r| !r.is_empty() && r != "NONE");
-    let grants: Vec<String> = match roles {
-        Some(r) => match sqlx::query_scalar(&format!("SHOW GRANTS FOR CURRENT_USER() USING {r}")).fetch_all(&mut *c).await {
-            Ok(g) => g,
-            Err(_) => sqlx::query_scalar("SHOW GRANTS").fetch_all(&mut *c).await?,
-        },
-        None => sqlx::query_scalar("SHOW GRANTS").fetch_all(&mut *c).await?,
-    };
-    let mut checked = vec![];
-    for (s, t) in tables {
-        let found: Vec<(String, String, String, Option<String>)> = sqlx::query_as("select cast(table_schema as char), cast(table_name as char), cast(table_type as char), cast(engine as char) from information_schema.tables where lower(table_schema) = lower(?) and lower(table_name) = lower(?)").bind(&s).bind(&t).fetch_all(&mut *c).await?;
-        if found.is_empty() {
+    let mut out = Checked::default();
+    let mut todo = vec![];
+    for named in tables {
+        match held.and_then(|h| h.get(&named)) {
+            Some(was) => out.tables.extend(was.iter().cloned()),
+            None => todo.push(named),
+        }
+    }
+    if todo.is_empty() {
+        return Ok(out);
+    }
+    // Each table with its first trigger (MySQL shows triggers only to an account with the TRIGGER privilege, checked
+    // below) and the account's active roles (MySQL 8), in one round trip per table: schema, name, type, engine, trigger.
+    type Found = (String, String, String, Option<String>, Option<String>);
+    type Row = (String, String, String, Option<String>, Option<String>, Option<String>);
+    let mut found: Vec<((String, String), Vec<Found>)> = vec![];
+    let mut roles: Option<String> = None;
+    for (s, t) in todo {
+        let rows: Vec<Row> = sqlx::query_as(
+            "select cast(t.table_schema as char), cast(t.table_name as char), cast(t.table_type as char), cast(t.engine as char), \
+                    (select cast(g.trigger_name as char) from information_schema.triggers g where g.event_object_schema = t.table_schema and g.event_object_table = t.table_name limit 1), \
+                    cast(current_role() as char) \
+               from information_schema.tables t where lower(t.table_schema) = lower(?) and lower(t.table_name) = lower(?)",
+        )
+        .bind(&s)
+        .bind(&t)
+        .fetch_all(&mut *c)
+        .await?;
+        if rows.is_empty() {
             let schema: i64 = sqlx::query_scalar("select cast(count(*) as signed) from information_schema.schemata where lower(schema_name) = lower(?)").bind(&s).fetch_one(&mut *c).await?;
             return Err(refuse(if schema == 0 {
                 format!("The database {s} does not exist, or this account has no privileges in it (MySQL shows neither).")
@@ -370,7 +407,20 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
                 format!("The table {s}.{t} does not exist, or this account has no privileges on it (MySQL hides tables an account cannot use).")
             }));
         }
-        for (s, t, kind, engine) in found {
+        roles = rows[0].5.clone().filter(|r| !r.is_empty() && r != "NONE");
+        found.push(((s, t), rows.into_iter().map(|(s, t, k, e, g, _)| (s, t, k, e, g)).collect()));
+    }
+    // What this account may do, with its active roles expanded, from the server's own grants.
+    let grants: Vec<String> = match roles {
+        Some(r) => match sqlx::query_scalar(&format!("SHOW GRANTS FOR CURRENT_USER() USING {r}")).fetch_all(&mut *c).await {
+            Ok(g) => g,
+            Err(_) => sqlx::query_scalar("SHOW GRANTS").fetch_all(&mut *c).await?,
+        },
+        None => sqlx::query_scalar("SHOW GRANTS").fetch_all(&mut *c).await?,
+    };
+    for (named, rows) in found {
+        let mut checked = vec![];
+        for (s, t, kind, engine, trigger) in rows {
             if kind != "BASE TABLE" {
                 return Err(refuse(format!("{s}.{t} is a view. Loupe refuses changes through views on MySQL: there is no way to confirm that every table behind it can be rolled back. Change the underlying table instead.")));
             }
@@ -382,14 +432,17 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
             if !can {
                 return Err(refuse(format!("Cannot check {s}.{t} for triggers: MySQL shows a table's triggers only to accounts with the TRIGGER privilege on it, which this account does not have. A trigger can change a table that Roll Back cannot undo, so Loupe refuses the change rather than assume there are none.")));
             }
-            let trigger: Option<String> = sqlx::query_scalar("select cast(trigger_name as char) from information_schema.triggers where event_object_schema = ? and event_object_table = ? limit 1").bind(&s).bind(&t).fetch_optional(&mut *c).await?;
             if let Some(n) = trigger {
                 return Err(refuse(format!("{s}.{t} has the trigger {n}. Loupe refuses changes to tables with triggers on MySQL: what a trigger changes cannot be seen, and a change to a table without transactions, or outside the database, would survive Roll Back.")));
             }
             checked.push((s, t));
         }
+        out.tables.extend(checked.iter().cloned());
+        out.fresh.insert(named, checked);
     }
-    Ok(checked)
+    out.tables.sort();
+    out.tables.dedup();
+    Ok(out)
 }
 
 /// Whether one line of SHOW GRANTS gives the TRIGGER privilege on `schema`.`table`: on everything (`*.*`), on a database
@@ -671,7 +724,7 @@ impl Txs {
         };
         let tx_id = uuid::Uuid::new_v4().to_string();
         let db = (!sess.database.is_empty()).then(|| sess.database.clone());
-        let tx = Arc::new(Tx { conn_id: cfg.id.clone(), sess, pid, idle: Duration::from_millis(idle_ms), conn: tokio::sync::Mutex::new(Some(conn)), running: AtomicBool::new(false), last: Mutex::new(Instant::now()), db: Mutex::new(db) });
+        let tx = Arc::new(Tx { conn_id: cfg.id.clone(), sess, pid, idle: Duration::from_millis(idle_ms), conn: tokio::sync::Mutex::new(Some(conn)), running: AtomicBool::new(false), last: Mutex::new(Instant::now()), db: Mutex::new(db), held: Mutex::default(), limit: Mutex::new(None) });
         self.0.lock().unwrap().insert(tx_id.clone(), tx.clone());
         self.watch(h.clone(), tx_id.clone(), tx);
         Ok(Opened { tx_id, isolation, idle_ms })
@@ -799,7 +852,18 @@ impl Txs {
                         }
                         Conn::My(c) => {
                             let db = tx.db.lock().unwrap().clone();
-                            let tables = my_guard(c, sql, k == Admit::Write, db.as_deref()).await?;
+                            // The row cap a read without LIMIT runs under (sql_select_limit), left in place after it.
+                            // Every other statement, and Loupe's own catalog reads (my_guard, my_impact), run under the
+                            // server's default: it is put back first, unless this is a capped read whose checks read nothing.
+                            let want = (k == Admit::Read && !scan.limit).then_some(cap + 1);
+                            if tx.limit.lock().unwrap().is_some() && !(want.is_some() && lex::my_calls(sql).is_empty()) {
+                                c.execute("SET SESSION sql_select_limit = DEFAULT").await?;
+                                *tx.limit.lock().unwrap() = None;
+                            }
+                            let held = std::mem::take(&mut *tx.held.lock().unwrap());
+                            let checked = my_guard(c, sql, k == Admit::Write, db.as_deref(), Some(&held)).await;
+                            *tx.held.lock().unwrap() = held;
+                            let checked = checked?;
                             if k == Admit::Session {
                                 // USE and SET of a setting return nothing, and MySQL cannot prepare USE: sent as written.
                                 let t0 = Instant::now();
@@ -811,16 +875,18 @@ impl Txs {
                             }
                             // No temporary tables here (MySQL's CREATE TEMPORARY TABLE is refused): a write's rows
                             // are its target's.
-                            attr = Attr { target: (k == Admit::Write).then_some(Kept::Persistent), beyond: if tables.is_empty() { None } else { my_impact(c, sql, &tables).await? } };
-                            let limited = k == Admit::Read && !scan.limit;
-                            if limited {
-                                c.execute(format!("SET SESSION sql_select_limit = {}", cap + 1).as_str()).await?;
+                            attr = Attr { target: (k == Admit::Write).then_some(Kept::Persistent), beyond: if checked.tables.is_empty() { None } else { my_impact(c, sql, &checked.tables).await? } };
+                            if want != *tx.limit.lock().unwrap() {
+                                c.execute(match want {
+                                    Some(n) => format!("SET SESSION sql_select_limit = {n}"),
+                                    None => "SET SESSION sql_select_limit = DEFAULT".into(),
+                                }.as_str()).await?;
+                                *tx.limit.lock().unwrap() = want;
                             }
-                            let ran = db::my_fetch(c, sql, &Cut { max_rows: cap, assist: if limited { Assist::SelectLimit } else { Assist::Drain }, binds: vec![], sink: sink.map(db::Sink::Chunks) }, "").await;
-                            if limited {
-                                c.execute("SET SESSION sql_select_limit = DEFAULT").await?;
-                            }
-                            Ok(ran?.exec)
+                            let ran = db::my_fetch(c, sql, &Cut { max_rows: cap, assist: if want.is_some() { Assist::SelectLimit } else { Assist::Drain }, binds: vec![], sink: sink.map(db::Sink::Chunks) }, "").await?;
+                            // It ran, so the transaction holds a lock on each table it changed: they are not checked again.
+                            tx.held.lock().unwrap().extend(checked.fresh);
+                            Ok(ran.exec)
                         }
                     }
                 };
@@ -1310,7 +1376,7 @@ mod live {
             ("insert into tx_lab (id, owner, balance) select id + 10, note, 0 from tx_myisam", true),
             ("select * from tx_myisam join tx_lab_view using (id)", false),
         ] {
-            assert!(my_guard(&mut c, sql, write, Some("storefront")).await.is_ok(), "{sql}: {:?}", my_guard(&mut c, sql, write, Some("storefront")).await.err().map(|e| e.message));
+            assert!(my_guard(&mut c, sql, write, Some("storefront"), None).await.is_ok(), "{sql}: {:?}", my_guard(&mut c, sql, write, Some("storefront"), None).await.err().map(|e| e.message));
         }
         for (sql, write, why) in [
             ("insert into storefront.tx_myisam values (2, 'x')", true, "MyISAM"),
@@ -1327,13 +1393,13 @@ mod live {
             ("select storefront.tx_fn(1)", false, "stored function"),
             ("update tx_lab a join (select 1 as id) d on a.id = d.id set a.balance = 0", true, "subquery or a parenthesised join"),
         ] {
-            let e = my_guard(&mut c, sql, write, Some("storefront")).await.expect_err(sql);
+            let e = my_guard(&mut c, sql, write, Some("storefront"), None).await.expect_err(sql);
             assert!(e.message.contains(why), "{sql}: {}", e.message);
         }
         // The default database is the transaction's (USE changes it), not the connection's: unqualified names follow it.
-        let e = my_guard(&mut c, "update tx_lab set balance = 0", true, Some("vars_nowhere")).await.unwrap_err();
+        let e = my_guard(&mut c, "update tx_lab set balance = 0", true, Some("vars_nowhere"), None).await.unwrap_err();
         assert!(e.message.contains("The database vars_nowhere does not exist"), "{}", e.message);
-        let e = my_guard(&mut c, "update tx_lab set balance = 0", true, None).await.unwrap_err();
+        let e = my_guard(&mut c, "update tx_lab set balance = 0", true, None, None).await.unwrap_err();
         assert!(e.message.contains("put USE database before it"), "{}", e.message);
     }
 
@@ -1448,6 +1514,82 @@ mod live {
 
         sess.close().await;
         for s in ["drop database vars_lab", "drop user vars_rw"] {
+            root.execute(s).await.unwrap();
+        }
+    }
+
+    /// A table is checked the first time the transaction changes it; after that the transaction's lock on it keeps
+    /// anyone from adding a trigger. Reads keep their row cap between them; every other statement, and Loupe's own
+    /// catalog reads, run without it. Isolated `m3_lab` database and `m3_rw` account, made as root and dropped at the end.
+    #[tokio::test]
+    #[ignore]
+    async fn mysql_checks_each_table_once_and_caps_only_reads() {
+        use super::Txs;
+        use crate::db::{self, Registry};
+        use sqlx::Executor;
+        use std::sync::Arc;
+
+        crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
+        let root_cfg = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
+        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut setup = vec![
+            "drop database if exists m3_lab".to_string(),
+            "create database m3_lab".into(),
+            "create table m3_lab.t (id int primary key, v int) engine=InnoDB".into(),
+            "create table m3_lab.t2 (id int primary key, v int) engine=InnoDB".into(),
+            "insert into m3_lab.t values (1,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,7),(8,8),(9,9),(10,10)".into(),
+            "drop user if exists m3_rw".into(),
+            "create user m3_rw identified by 'm3-rw'".into(),
+            "grant select, insert, update, delete, trigger, execute on m3_lab.* to m3_rw".into(),
+        ];
+        // More functions than a read's cap: f12 is past it in the catalog.
+        setup.extend((1..=12).map(|i| format!("create function m3_lab.f{i:02}() returns int deterministic return {i}")));
+        for s in &setup {
+            root.execute(s.as_str()).await.unwrap_or_else(|e| panic!("{s}: {e}"));
+        }
+        let cfg = ConnConfig { id: "t-m3".into(), name: "t-m3".into(), engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, database: "m3_lab".into(), user: "m3_rw".into(), ssl: "prefer".into(), environment: Some("local".into()), ..Default::default() };
+        let sess = Arc::new(db::open(&cfg, "m3_lab", "m3-rw", 1).await.unwrap());
+        let app = tauri::test::mock_app();
+        let (h, txs, reg) = (app.handle().clone(), Txs::default(), Registry::default());
+        let t = txs.open(&h, &cfg, sess.clone(), "m3-rw", 60_000).await.unwrap().tx_id;
+        let run = |sql: &'static str, cap: usize| {
+            let (h, txs, reg, t) = (h.clone(), txs.clone(), reg.clone(), t.clone());
+            async move { txs.exec(&h, &reg, &t, sql, sql, 10_000, cap, None).await.map(|(e, ..)| e) }
+        };
+
+        // Reads in a row, each under its own cap.
+        let e = run("select id from t order by id", 3).await.unwrap();
+        assert_eq!((e.rows.len(), e.truncated), (3, true));
+        let e = run("select id from t order by id", 5).await.unwrap();
+        assert_eq!((e.rows.len(), e.truncated), (5, true));
+        // A write after a capped read copies every row.
+        assert_eq!(run("insert into t2 select id, v from t", 3).await.unwrap().affected, 10);
+        let e = run("select id from t2", 4).await.unwrap();
+        assert_eq!((e.rows.len(), e.truncated), (4, true));
+        // A read after a capped read that calls a function: the catalog is read whole, and f12 is found.
+        let e = run("select f12()", 3).await.unwrap_err();
+        assert!(e.message.contains("stored function m3_lab.f12"), "{}", e.message);
+
+        // The first change to t is checked; while the transaction lasts no trigger can be added to t.
+        let t = txs.open(&h, &cfg, sess.clone(), "m3-rw", 60_000).await.unwrap().tx_id;
+        let run = |sql: &'static str| {
+            let (h, txs, reg, t) = (h.clone(), txs.clone(), reg.clone(), t.clone());
+            async move { txs.exec(&h, &reg, &t, sql, sql, 10_000, 100, None).await.map(|(e, ..)| e) }
+        };
+        assert_eq!(run("update t set v = v + 1 where id = 1").await.unwrap().affected, 1);
+        root.execute("set session lock_wait_timeout = 2").await.unwrap();
+        let e = root.execute("create trigger m3_lab.tg before update on m3_lab.t for each row set new.v = new.v").await.unwrap_err();
+        assert!(e.to_string().contains("Lock wait timeout"), "{e}");
+        assert_eq!(run("update t set v = v + 1 where id = 2").await.unwrap().affected, 1);
+        txs.rollback(&h, &t, "user").await.unwrap().unwrap();
+        // Once it ends, the trigger can be added, and the next transaction's first change sees it.
+        root.execute("create trigger m3_lab.tg before update on m3_lab.t for each row set new.v = new.v").await.unwrap();
+        let t2 = txs.open(&h, &cfg, sess.clone(), "m3-rw", 60_000).await.unwrap().tx_id;
+        let e = txs.exec(&h, &reg, &t2, "update t set v = 0 where id = 3", "u", 10_000, 100, None).await.unwrap_err();
+        assert!(e.message.contains("has the trigger tg"), "{}", e.message);
+
+        sess.close().await;
+        for s in ["drop database m3_lab", "drop user m3_rw"] {
             root.execute(s).await.unwrap();
         }
     }
@@ -2284,19 +2426,19 @@ mod live {
             ("update smart_c.orders set status = 'x'", Some("smart_a"), "The database smart_c does not exist, or this account has no privileges in it"),
             ("update mysql.user set host = 'x'", Some("smart_a"), "The database mysql does not exist, or this account has no privileges in it"),
         ] {
-            let e = super::my_guard(&mut c, sql, true, db).await.unwrap_err();
+            let e = super::my_guard(&mut c, sql, true, db, None).await.unwrap_err();
             assert!(e.kind == "input" && e.message.contains(why), "{sql}: {}", e.message);
         }
         let nt = ConnConfig { user: "smart_nt".into(), ..cfg.clone() };
         let mut c = MySqlConnection::connect_with(&db::my_options(&nt, "smart_a", "smart-nt")).await.unwrap();
-        let e = super::my_guard(&mut c, "update orders set status = 'x' where id = 1", true, Some("smart_a")).await.unwrap_err();
+        let e = super::my_guard(&mut c, "update orders set status = 'x' where id = 1", true, Some("smart_a"), None).await.unwrap_err();
         assert!(e.message.contains("Cannot check smart_a.orders for triggers") && e.message.contains("does not have"), "{}", e.message);
         // A role that holds the TRIGGER privilege counts (MySQL 8 roles).
         for s in ["drop role if exists smart_trig", "create role smart_trig", "grant trigger on smart_a.* to smart_trig", "grant smart_trig to smart_nt", "set default role smart_trig to smart_nt"] {
             root.execute(s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
         }
         let mut c = MySqlConnection::connect_with(&db::my_options(&nt, "smart_a", "smart-nt")).await.unwrap();
-        super::my_guard(&mut c, "update orders set status = 'x' where id = 1", true, Some("smart_a")).await.unwrap();
+        super::my_guard(&mut c, "update orders set status = 'x' where id = 1", true, Some("smart_a"), None).await.unwrap();
 
         assert!(!txs.any());
         sess.close().await;
