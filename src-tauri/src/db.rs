@@ -157,6 +157,28 @@ pub(crate) fn my_options(cfg: &ConnConfig, database: &str, password: &str) -> My
     o
 }
 
+/// sql_mode flags that change how MySQL reads quotes, and the combined modes that turn them on. Agents' statements
+/// are checked by a lexer that reads quotes MySQL's default way (a backslash escapes in a string, double quotes
+/// enclose a string); with one of these on, `'x\' , load_file(…) , '#'` is code to the server and one string to the
+/// lexer. Agents' sessions run without them.
+const MY_QUOTING_MODES: [&str; 8] = ["NO_BACKSLASH_ESCAPES", "ANSI_QUOTES", "ANSI", "ORACLE", "MSSQL", "DB2", "POSTGRESQL", "MAXDB"];
+
+/// Take the quoting modes out of a MySQL session's sql_mode (agents' connections, before their first statement).
+pub(crate) async fn my_plain_quotes(c: &mut sqlx::MySqlConnection) -> Result<(), sqlx::Error> {
+    let mode: String = sqlx::query_scalar("SELECT CAST(@@SESSION.sql_mode AS CHAR)").fetch_one(&mut *c).await?;
+    if let Some(kept) = plain_quotes(&mode) {
+        c.execute(format!("SET SESSION sql_mode = '{kept}'").as_str()).await?;
+    }
+    Ok(())
+}
+
+/// The sql_mode without the quoting modes; None when it has none. Mode names are letters, digits and underscores.
+fn plain_quotes(mode: &str) -> Option<String> {
+    let all: Vec<&str> = mode.split(',').map(str::trim).filter(|m| !m.is_empty()).collect();
+    let kept: Vec<&str> = all.iter().copied().filter(|m| !MY_QUOTING_MODES.contains(&m.to_ascii_uppercase().as_str()) && m.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).collect();
+    (kept.len() != all.len()).then(|| kept.join(","))
+}
+
 /// sqlx's pool retries a connect that fails on the network (refused, unreachable) until its acquire timeout, then
 /// reports only that it timed out. The network is asked directly (`reach`), so the error names the cause: the server
 /// cannot be reached, or it can and signing in is only slow.
@@ -499,10 +521,13 @@ pub async fn open_as(cfg: &ConnConfig, database: &str, password: &str, max: u32,
         let o = my_options(cfg, database, password);
         reach(&o).await?;
         let pool = match pool_options::<MySql>(max, &link)
-            .after_connect(|conn, _| {
+            .after_connect(move |conn, _| {
                 Box::pin(async move {
                     // Every new session starts read-only; each statement re-asserts it before running.
                     conn.execute("SET SESSION TRANSACTION READ ONLY").await?;
+                    if agent {
+                        my_plain_quotes(conn).await?;
+                    }
                     Ok(())
                 })
             })
@@ -2345,5 +2370,20 @@ mod tests {
         assert!(seen(None, &me.ip().to_string(), me.port()).unwrap().contains("PostgreSQL 12"));
         assert!(seen(Some("0"), &me.ip().to_string(), me.port()).unwrap().contains("Linux"));
         assert!(super::production_export_refusal("PostgreSQL 16.4", (Some("30s".into()), None, None)).is_some(), "a Unix socket shows no client");
+    }
+
+    /// Agents' MySQL sessions read quotes the way guard::classify does, whatever the server's sql_mode says; the modes
+    /// that change nothing about quotes stay as they were.
+    #[test]
+    fn agent_sessions_drop_only_the_quoting_modes() {
+        let p = |m: &str| super::plain_quotes(m);
+        assert_eq!(p("ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION"), None);
+        assert_eq!(p(""), None);
+        assert_eq!(p("STRICT_TRANS_TABLES,NO_BACKSLASH_ESCAPES").as_deref(), Some("STRICT_TRANS_TABLES"));
+        assert_eq!(p("REAL_AS_FLOAT,PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ONLY_FULL_GROUP_BY,ANSI").as_deref(), Some("REAL_AS_FLOAT,PIPES_AS_CONCAT,IGNORE_SPACE,ONLY_FULL_GROUP_BY"));
+        assert_eq!(p("PIPES_AS_CONCAT,ANSI_QUOTES,IGNORE_SPACE,ORACLE,NO_KEY_OPTIONS,SIMULTANEOUS_ASSIGNMENT").as_deref(), Some("PIPES_AS_CONCAT,IGNORE_SPACE,NO_KEY_OPTIONS,SIMULTANEOUS_ASSIGNMENT"));
+        assert_eq!(p("no_backslash_escapes").as_deref(), Some(""));
+        // Only mode names reach the SET that follows.
+        assert_eq!(p("STRICT_TRANS_TABLES,ANSI_QUOTES,X'; DROP").as_deref(), Some("STRICT_TRANS_TABLES"));
     }
 }

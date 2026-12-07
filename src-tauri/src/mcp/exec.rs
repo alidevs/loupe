@@ -247,6 +247,8 @@ pub async fn write(cfg: &ConnConfig, sess: &Session, password: &str, reg: &Regis
         }
         _ => {
             let mut c = MySqlConnection::connect_with(&db::my_options(cfg, &sess.database, password)).await?;
+            // Quotes read the way guard::classify read them (see db::my_plain_quotes).
+            db::my_plain_quotes(&mut c).await?;
             let pid: u64 = sqlx::query_scalar("select connection_id()").fetch_one(&mut c).await?;
             let reason = reg.add(rid, sess.control.clone(), pid as i64, timeout_ms);
             // Set once a schema change is on its way to the server: from then on only the server's own error answer

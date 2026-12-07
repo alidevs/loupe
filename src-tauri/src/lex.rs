@@ -176,7 +176,8 @@ pub struct Scan {
     pub first: String,
     /// A top-level LIMIT or FETCH FIRST/NEXT: the statement bounds its own rows.
     pub limit: bool,
-    /// A top-level INTO (SELECT ... INTO writes).
+    /// INTO, which in a SELECT creates a table or writes a file: at the top level, and on MySQL also inside parentheses,
+    /// where `(SELECT … INTO OUTFILE …)` and a UNION branch `… UNION (SELECT … INTO OUTFILE …)` still write the file.
     pub into: bool,
     /// INSERT, UPDATE, DELETE or MERGE outside strings, names and comments (also FOR UPDATE: cautious on purpose).
     pub dml: bool,
@@ -219,10 +220,10 @@ pub fn scan(engine: &str, sql: &str) -> Scan {
                 // After AS or a dot a keyword is only a name: `select 1 as limit`, `t.limit`.
                 if !prev_dot && prev_word != "AS" {
                     out.dml |= matches!(word.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE");
+                    out.into |= word == "INTO" && (depth == 0 || engine == "mysql");
                     if depth == 0 {
                         match word.as_str() {
                             "LIMIT" => out.limit = true,
-                            "INTO" => out.into = true,
                             "FIRST" | "NEXT" if prev_word == "FETCH" => out.limit = true,
                             _ => {}
                         }
@@ -368,8 +369,10 @@ impl<'a> P<'a> {
         match self.kind(at)? {
             Kind::Word => Some(self.text(at).to_string()),
             Kind::Quoted => {
+                // A doubled quote is one quote: "a""b" and `a``b` name a"b and a`b.
                 let s = self.text(at);
-                Some(s[1..s.len() - 1].replace("``", "`"))
+                let q = &s[..1];
+                Some(s[1..s.len() - 1].replace(&q.repeat(2), q))
             }
             _ => None,
         }
@@ -1342,17 +1345,32 @@ pub fn my_calls(sql: &str) -> Vec<TableName> {
     calls("mysql", sql)
 }
 
-/// Every `name(` or `schema.name(` in a statement of either engine: what could be a function call.
+/// Every `name(` or `schema.name(` in a statement of either engine: what could be a function call. PostgreSQL also
+/// calls a one-argument function written as an attribute of a value in parentheses or an array element:
+/// `(1234).pg_cancel_backend` and `(a[1]).f` are `pg_cancel_backend(1234)` and `f(a[1])`.
 pub fn calls(engine: &str, sql: &str) -> Vec<TableName> {
-    let p = P::with(sql, engine == "postgres");
+    let pg = engine == "postgres";
+    let p = P::with(sql, pg);
     (0..p.t.len())
-        .filter(|&k| p.kind(k + 1) == Some(Kind::Open))
         .filter_map(|k| {
+            let dotted = k >= 2 && p.kind(k - 1) == Some(Kind::Dot);
+            let call = p.kind(k + 1) == Some(Kind::Open);
+            let attribute = pg && dotted && (p.kind(k - 2) == Some(Kind::Close) || p.op(k - 2, "]"));
+            if !call && !attribute {
+                return None;
+            }
             let name = p.ident(k)?;
-            let schema = (k >= 2 && p.kind(k - 1) == Some(Kind::Dot)).then(|| p.ident(k - 2)).flatten();
+            let schema = (call && dotted).then(|| p.ident(k - 2)).flatten();
             Some(TableName { schema, name })
         })
         .collect()
+}
+
+/// A PostgreSQL Unicode-escaped name, `U&"…"` (with or without UESCAPE): the server decodes its escapes, so the name
+/// it calls is not the one written. Strings (`U&'…'`) are values and do not count.
+pub fn pg_unicode_name(sql: &str) -> bool {
+    let p = P::with(sql, true);
+    (0..p.t.len()).any(|k| p.word(k).as_deref() == Some("U") && p.tight(k) && p.op(k + 1, "&") && p.tight(k + 1) && p.kind(k + 2) == Some(Kind::Quoted))
 }
 
 /// The statement's first `n` words, upper case, comments skipped.
