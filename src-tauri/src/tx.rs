@@ -387,21 +387,38 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
     // Each table with its first trigger (MySQL shows triggers only to an account with the TRIGGER privilege, checked
     // below) and the account's active roles, in one round trip per table: schema, name, type, engine, trigger, roles.
     // MySQL 5.7 has no roles: there the version comment leaves `coalesce(null)`.
+    // The same statement reads the table itself, as the statement names it, with LIMIT 0: opening it takes the metadata
+    // lock the change would take, before the catalog rows are read, and the transaction keeps it until it ends. Adding a
+    // trigger, changing the engine or replacing the table with a view needs an exclusive lock, so another session's
+    // change either finished first (and is read here) or waits for this transaction.
     type Found = (String, String, String, Option<String>, Option<String>);
-    type Row = (String, String, String, Option<String>, Option<String>, Option<String>);
+    type Row = (String, String, String, Option<String>, Option<String>, Option<String>, Option<i64>);
     let mut found: Vec<((String, String), Vec<Found>)> = vec![];
     let mut roles: Option<String> = None;
     for (s, t) in todo {
-        let rows: Vec<Row> = sqlx::query_as(
-            "select cast(t.table_schema as char), cast(t.table_name as char), cast(t.table_type as char), cast(t.engine as char), \
-                    (select cast(g.trigger_name as char) from information_schema.triggers g where g.event_object_schema = t.table_schema and g.event_object_table = t.table_name limit 1), \
-                    coalesce(null /*!80000 , cast(current_role() as char) */) \
-               from information_schema.tables t where lower(t.table_schema) = lower(?) and lower(t.table_name) = lower(?)",
-        )
-        .bind(&s)
-        .bind(&t)
-        .fetch_all(&mut *c)
-        .await?;
+        let sql = |lock: &str| {
+            format!(
+                "select cast(t.table_schema as char), cast(t.table_name as char), cast(t.table_type as char), cast(t.engine as char), \
+                        (select cast(g.trigger_name as char) from information_schema.triggers g where g.event_object_schema = t.table_schema and g.event_object_table = t.table_name limit 1), \
+                        coalesce(null /*!80000 , cast(current_role() as char) */), {lock} \
+                   from information_schema.tables t where lower(t.table_schema) = lower(?) and lower(t.table_name) = lower(?)"
+            )
+        };
+        let lock = format!("(select 1 from `{}`.`{}` limit 0)", s.replace('`', "``"), t.replace('`', "``"));
+        let rows: Vec<Row> = match sqlx::query_as(&sql(&lock)).bind(&s).bind(&t).fetch_all(&mut *c).await.map_err(DbError::from) {
+            // No such database or table: told apart below.
+            Err(e) if matches!(e.code.as_deref(), Some("1049" | "1146")) => vec![],
+            // Not allowed to read it: a table MySQL hides from this account, told apart below, or one it may change but
+            // not read, which cannot be locked before it is checked.
+            Err(e) if matches!(e.code.as_deref(), Some("1142" | "1143")) => {
+                let seen: Vec<Row> = sqlx::query_as(&sql("null")).bind(&s).bind(&t).fetch_all(&mut *c).await?;
+                if !seen.is_empty() {
+                    return Err(refuse(format!("Loupe needs to read {s}.{t} to check it, and this account may not (SELECT). Reading it keeps anyone from adding a trigger between the check and the change, so without it Loupe cannot promise that Roll Back undoes the change.")));
+                }
+                vec![]
+            }
+            r => r?,
+        };
         if rows.is_empty() {
             let schema: i64 = sqlx::query_scalar("select cast(count(*) as signed) from information_schema.schemata where lower(schema_name) = lower(?)").bind(&s).fetch_one(&mut *c).await?;
             return Err(refuse(if schema == 0 {
@@ -411,7 +428,7 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
             }));
         }
         roles = rows[0].5.clone().filter(|r| !r.is_empty() && r != "NONE");
-        found.push(((s, t), rows.into_iter().map(|(s, t, k, e, g, _)| (s, t, k, e, g)).collect()));
+        found.push(((s, t), rows.into_iter().map(|(s, t, k, e, g, ..)| (s, t, k, e, g)).collect()));
     }
     // What this account may do, with its active roles expanded, from the server's own grants.
     let grants: Vec<String> = match roles {
@@ -1539,6 +1556,8 @@ mod live {
             "drop database if exists m3_lab".to_string(),
             "create database m3_lab".into(),
             "create table m3_lab.t (id int primary key, v int) engine=InnoDB".into(),
+            "create table m3_lab.t3 (id int primary key, v int) engine=InnoDB".into(),
+            "drop user if exists m3_wo".into(),
             "create table m3_lab.t2 (id int primary key, v int) engine=InnoDB".into(),
             "insert into m3_lab.t values (1,1),(2,2),(3,3),(4,4),(5,5),(6,6),(7,7),(8,8),(9,9),(10,10)".into(),
             "drop user if exists m3_rw".into(),
@@ -1598,8 +1617,30 @@ mod live {
         let e = txs.exec(&h, &reg, &t2, "update t set v = 0 where id = 3", "u", 10_000, 100, None).await.unwrap_err();
         assert!(e.message.contains("has the trigger tg"), "{}", e.message);
 
+        // Checked before it ran: the check itself locks the table, so a trigger cannot slip in between the check and the
+        // change. While the transaction lasts nobody can add one; after it, they can.
+        let mut c = MySqlConnection::connect_with(&db::my_options(&cfg, "m3_lab", "m3-rw")).await.unwrap();
+        c.execute("START TRANSACTION READ WRITE").await.unwrap();
+        super::my_guard(&mut c, "update t3 set v = 1", true, Some("m3_lab"), None).await.unwrap();
+        let e = root.execute("create trigger m3_lab.tg3 before update on m3_lab.t3 for each row set new.v = new.v").await.unwrap_err();
+        assert!(e.to_string().contains("Lock wait timeout"), "{e}");
+        c.execute("ROLLBACK").await.unwrap();
+        root.execute("create trigger m3_lab.tg3 before update on m3_lab.t3 for each row set new.v = new.v").await.unwrap();
+        // An account that may change a table but not read it cannot lock it first, so its change is refused.
+        root.execute("create user m3_wo identified by 'm3-wo'").await.unwrap();
+        root.execute("grant update, trigger on m3_lab.t2 to m3_wo").await.unwrap();
+        let wo = ConnConfig { user: "m3_wo".into(), ..cfg.clone() };
+        let mut c = MySqlConnection::connect_with(&db::my_options(&wo, "m3_lab", "m3-wo")).await.unwrap();
+        c.execute("START TRANSACTION READ WRITE").await.unwrap();
+        let e = super::my_guard(&mut c, "update t2 set v = 1", true, Some("m3_lab"), None).await.unwrap_err();
+        assert!(e.message.contains("Loupe needs to read m3_lab.t2"), "{}", e.message);
+        // A table it has no privilege on at all still reads as missing or hidden.
+        let e = super::my_guard(&mut c, "update t3 set v = 1", true, Some("m3_lab"), None).await.unwrap_err();
+        assert!(e.message.contains("does not exist, or this account has no privileges on it"), "{}", e.message);
+        drop(c);
+
         sess.close().await;
-        for s in ["drop database m3_lab", "drop user m3_rw"] {
+        for s in ["drop database m3_lab", "drop user m3_rw", "drop user m3_wo"] {
             root.execute(s).await.unwrap();
         }
     }
