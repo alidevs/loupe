@@ -2,7 +2,7 @@
 
 ## Connections
 
-**Connections** (<kbd>⌘0</kbd>) groups your servers by environment: Production, Staging, Local and Unassigned, with the connected ones first. Production is shown in red on its tab and in history, so it always looks like Production. TLS ranges from `disable` to `verify-full`, with your own CA file. Passwords live only in the macOS Keychain. **Import…** reads a Tabularis connection export.
+**Connections** (<kbd>⌘0</kbd>) groups your servers by environment: Production, Staging, Local and Unassigned, with the connected ones first. Production is shown in red on its tab and in history, so it always looks like Production. TLS ranges from `disable` to `verify-full`, with your own CA file, chosen with **Choose…**. Passwords live only in the macOS Keychain. **Import…** reads a Tabularis connection export. Loupe reads and writes only files you hand it yourself: one picked in a file dialog, a `.sql` file dropped on the editor, or an export it just saved for you.
 
 ## Browse
 

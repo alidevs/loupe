@@ -11,6 +11,7 @@ mod error;
 mod discover;
 mod glass;
 mod export;
+mod grants;
 mod history;
 mod identity;
 mod introspect;
@@ -58,8 +59,8 @@ struct App {
     txs: tx::Txs,
     /// Run Script: scripts in flight.
     scripts: script::Scripts,
-    /// Where the user said an export may be written: the save dialog's answers, spent when written.
-    saves: export::SavePaths,
+    /// Which files the window may read, write or show in Finder: only what the user chose in macOS itself (grants.rs).
+    grants: grants::Grants,
     /// Loupe MCP: agents' access, sessions and activity.
     mcp: mcp::Mcp,
     /// Set once the user chose to quit with transactions open (quit_app): the quit is no longer held.
@@ -87,6 +88,13 @@ fn quit_app(app: State<'_, App>, h: tauri::AppHandle) {
 impl App {
     fn dir(&self) -> PathBuf {
         self.dir.lock().unwrap().clone()
+    }
+    /// A CA certificate path from the window is read only when the user chose that file (grants.rs).
+    fn ca_allowed(&self, config: &ConnConfig) -> Res<()> {
+        match config.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
+            Some(ca) => self.grants.ca_allowed(ca, &settings::load(&self.dir())?),
+            None => Ok(()),
+        }
     }
     fn config(&self, id: &str) -> Res<ConnConfig> {
         settings::load(&self.dir())?.into_iter().find(|c| c.id == id).ok_or_else(|| DbError::input("This connection no longer exists."))
@@ -219,6 +227,7 @@ fn list_connections(app: State<'_, App>) -> Res<Vec<ConnConfig>> {
 #[tauri::command]
 fn save_connection(app: State<'_, App>, mut config: ConnConfig, password: Option<String>) -> Res<ConnConfig> {
     config.validate()?;
+    app.ca_allowed(&config)?;
     if config.id.is_empty() {
         config.id = uuid::Uuid::new_v4().to_string();
     }
@@ -265,6 +274,7 @@ async fn delete_connection(app: State<'_, App>, h: tauri::AppHandle, id: String)
 #[tauri::command]
 async fn test_connection(app: State<'_, App>, config: ConnConfig, password: Option<String>) -> Res<Tested> {
     config.validate()?;
+    app.ca_allowed(&config)?;
     let pw = match password {
         Some(p) => p,
         None if config.id.is_empty() => String::new(),
@@ -282,6 +292,7 @@ async fn test_connection(app: State<'_, App>, config: ConnConfig, password: Opti
 #[tauri::command]
 async fn discover_databases(app: State<'_, App>, config: ConnConfig, password: Option<String>, request_id: String) -> Res<discover::Discovered> {
     config.validate()?;
+    app.ca_allowed(&config)?;
     let pw = match password {
         Some(p) => p,
         None if settings::load(&app.dir())?.iter().any(|c| c.id == config.id) => app.password(&config.id, None)?,
@@ -710,30 +721,55 @@ async fn cancel_comparison(app: State<'_, App>, request_id: String) -> Res<bool>
     Ok(true)
 }
 
-/// The native file picker; None when cancelled. Opens in Downloads, where exports usually land.
-#[tauri::command]
-async fn pick_import_file(app: tauri::AppHandle) -> Res<Option<String>> {
+/// A native open dialog for one file; None when cancelled.
+async fn pick_one(app: &tauri::AppHandle, title: &str, filter: (&str, &[&str]), downloads: bool) -> Res<Option<PathBuf>> {
     use tauri_plugin_dialog::DialogExt;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut picker = app.dialog().file().set_title("Import Tabularis connections").add_filter("Tabularis export", &["json"]);
-    if let Ok(downloads) = app.path().download_dir() {
-        picker = picker.set_directory(downloads);
+    let mut picker = app.dialog().file().set_title(title).add_filter(filter.0, filter.1);
+    if let (true, Ok(dir)) = (downloads, app.path().download_dir()) {
+        picker = picker.set_directory(dir);
     }
     picker.pick_file(move |f| {
         let _ = tx.send(f);
     });
     let picked = rx.await.map_err(|_| DbError::input("The file picker closed unexpectedly."))?;
-    Ok(picked.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+    Ok(picked.and_then(|f| f.into_path().ok()))
+}
+
+/// The native file picker; None when cancelled. Opens in Downloads, where exports usually land. The file it returns is
+/// the only one preview_import and import_connections read.
+#[tauri::command]
+async fn pick_import_file(app: tauri::AppHandle, state: State<'_, App>) -> Res<Option<String>> {
+    let Some(path) = pick_one(&app, "Import Tabularis connections", ("Tabularis export", &["json"]), true).await? else { return Ok(None) };
+    state.grants.picked_import(&path).map(Some).ok_or_else(|| DbError::input("That file cannot be read."))
+}
+
+/// The CA certificate a connection verifies its server against; None when cancelled.
+#[tauri::command]
+async fn pick_ca_file(app: tauri::AppHandle, state: State<'_, App>) -> Res<Option<String>> {
+    let Some(path) = pick_one(&app, "Choose the CA certificate", ("Certificate", &["pem", "crt", "cer"]), false).await? else { return Ok(None) };
+    state.grants.picked_ca(&path).map(Some).ok_or_else(|| DbError::input("That file cannot be read."))
+}
+
+/// The picked import file's name and text.
+fn import_text(app: &App, path: &str, spend: bool) -> Res<(String, String)> {
+    use std::io::Read;
+    let mut text = String::new();
+    app.grants.open_import(path, spend)?.read_to_string(&mut text).map_err(|_| DbError::input("This file is not valid JSON."))?;
+    let file = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok((file, text))
 }
 
 #[tauri::command]
 fn preview_import(app: State<'_, App>, path: String) -> Res<tabularis::Preview> {
-    tabularis::preview(std::path::Path::new(&path), &settings::load(&app.dir())?)
+    let (file, text) = import_text(&app, &path, false)?;
+    tabularis::preview(&file, &text, &settings::load(&app.dir())?)
 }
 
 #[tauri::command]
 fn import_connections(app: State<'_, App>, path: String, keys: Vec<String>, environments: HashMap<String, String>) -> Res<Vec<tabularis::Outcome>> {
-    let (outcomes, added) = tabularis::import(std::path::Path::new(&path), &app.dir(), &keys, &environments)?;
+    let (file, text) = import_text(&app, &path, true)?;
+    let (outcomes, added) = tabularis::import(&file, &text, &app.dir(), &keys, &environments)?;
     // Imported passwords are already known; connecting later need not ask the Keychain.
     app.passwords.lock().unwrap().extend(added);
     Ok(outcomes)
@@ -766,6 +802,14 @@ pub fn run() {
         // Copies started from native context menus run outside a user gesture, where the web clipboard refuses.
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(App::default())
+        // A file dropped on the window is something only the user can do: macOS reports it here, never the page. The
+        // page hears of the drop from the same main-thread callback, so its read_sql_file (an IPC request, handled on
+        // the main thread too) cannot arrive before the permission is recorded.
+        .on_window_event(|w, e| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = e {
+                w.state::<App>().grants.dropped(paths);
+            }
+        })
         .setup(move |app| {
             let dir = devguard::data_dir(app.path().app_config_dir()?)?;
             history::init(dir.clone());
@@ -779,7 +823,7 @@ pub fn run() {
             app.state::<App>().mcp.start(app.handle().clone(), dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
+        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
         .build(tauri::generate_context!())
         .expect("error while building Loupe")
         .run(|h, e| {

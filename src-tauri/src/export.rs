@@ -7,10 +7,10 @@ use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Column, Decode, Executor, MySql, Postgres, Row, Statement, TypeInfo, ValueRef};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -693,7 +693,7 @@ pub async fn export(sess: &Session, reg: &Registry, source: &Source, format: For
         return Err(DbError::input("Choose a file name for the export."));
     }
     let partial = partial_of(path);
-    let file = File::create(&partial).map_err(|e| DbError::input(format!("Could not create {}: {e}", path.display())))?;
+    let file = new_partial(&partial).map_err(|e| DbError::input(format!("Could not create {}: {e}", path.display())))?;
     let mut out = Out::new(file, format, headers, false, u64::MAX, progress);
     let timeout_ms = timeout_ms.clamp(500, 86_400_000);
     let (at, t0) = (history::now_ms(), Instant::now());
@@ -719,26 +719,14 @@ pub async fn export(sess: &Session, reg: &Registry, source: &Source, format: For
 
 /* Commands -------------------------------------------------------------------- */
 
-/// The paths the user picked in the save dialog and the window has not written to yet. The window is a web page, so a
-/// path it sends is not trusted: export_result and save_text write only to a path the dialog handed out, once. Kept as
-/// the exact string the window received, so a path that is not valid UTF-8 cannot match a different file. The permission
-/// is spent when the write starts, so a failed or cancelled export needs a new pick.
-#[derive(Default)]
-pub struct SavePaths(Mutex<HashSet<String>>);
-
-impl SavePaths {
-    fn allow(&self, path: String) {
-        self.0.lock().unwrap().insert(path);
+/// A new, empty `.partial` beside the file being written. A leftover one is removed first, whatever it is: a symlink
+/// left at that name is deleted, never followed, and the file is created only if nothing took the name meanwhile.
+fn new_partial(partial: &Path) -> io::Result<File> {
+    match std::fs::remove_file(partial) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
-
-    /// Spends the permission for `path`, or refuses a path the save dialog never returned.
-    fn take(&self, path: &str) -> Res<()> {
-        if self.0.lock().unwrap().remove(path) {
-            Ok(())
-        } else {
-            Err(DbError::input("Choose where to save the file first. Loupe writes only to a location picked in the save dialog."))
-        }
-    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(partial)
 }
 
 /// `name` in `dir`, or `stem-2.ext`, `stem-3.ext`… when a file of that name is already there.
@@ -769,42 +757,47 @@ pub async fn pick_save_path(app: tauri::AppHandle, state: State<'_, crate::App>,
     });
     let picked = rx.await.map_err(|_| DbError::input("The file picker closed unexpectedly."))?;
     let Some(path) = picked.and_then(|f| f.into_path().ok()) else { return Ok(None) };
-    let shown = path.to_string_lossy().into_owned();
-    state.saves.allow(shown.clone());
-    Ok(Some(shown))
+    state.grants.picked_save(&path).map(Some).ok_or_else(|| DbError::input("Loupe cannot write to that folder. Choose another one."))
 }
 
 /// Streams a whole result to `path`; reports `export-progress` and stops on cancel(requestId) or at the time limit.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // mirrors the command's argument list in src/data/api.ts
 pub async fn export_result(app: State<'_, crate::App>, h: tauri::AppHandle, id: String, source: Source, format: Format, headers: bool, path: String, request_id: String, timeout_ms: u64, database: Option<String>) -> Res<Summary> {
-    app.saves.take(&path)?;
+    app.grants.take_save(&path)?;
     let (s, _) = app.session_in(&id, database.as_deref()).await?;
     let (events, rid) = (h.clone(), request_id.clone());
     let done = export(&s, &app.running, &source, format, headers, Path::new(&path), &request_id, timeout_ms, move |rows, bytes| {
         let _ = events.emit("export-progress", Progress { request_id: rid.clone(), rows, bytes });
     })
     .await;
+    if done.is_ok() {
+        app.grants.wrote(Path::new(&path));
+    }
     crate::lost(&h, &id, done)
 }
 
-/// Writes `text` to `path` in one piece: a temporary file beside it, then a rename.
+/// Writes `text` to `path` in one piece: a new temporary file beside it, then a rename, which replaces whatever is at
+/// `path` (a symlink there is replaced, never written through).
 #[tauri::command]
 pub async fn save_text(app: State<'_, crate::App>, path: String, text: String) -> Res<()> {
-    app.saves.take(&path)?;
+    app.grants.take_save(&path)?;
+    let target = PathBuf::from(&path);
     let write = move || {
-        let path = Path::new(&path);
-        let partial = partial_of(path);
-        std::fs::write(&partial, text).and_then(|_| std::fs::rename(&partial, path)).inspect_err(|_| {
+        let partial = partial_of(&target);
+        new_partial(&partial).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&partial, &target)).inspect_err(|_| {
             let _ = std::fs::remove_file(&partial);
         })
     };
-    tokio::task::spawn_blocking(write).await.map_err(|e| DbError::new("db", e.to_string()))?.map_err(io_err)
+    tokio::task::spawn_blocking(write).await.map_err(|e| DbError::new("db", e.to_string()))?.map_err(io_err)?;
+    app.grants.wrote(Path::new(&path));
+    Ok(())
 }
 
-/// Shows the file in Finder.
+/// Shows a file Loupe saved in Finder.
 #[tauri::command]
-pub async fn reveal_path(path: String) -> Res<()> {
+pub async fn reveal_path(app: State<'_, crate::App>, path: String) -> Res<()> {
+    app.grants.may_reveal(&path)?;
     let status = tokio::task::spawn_blocking(move || std::process::Command::new("open").arg("-R").arg(path).status()).await.map_err(|e| DbError::new("db", e.to_string()))?;
     match status {
         Ok(s) if s.success() => Ok(()),
@@ -823,21 +816,27 @@ pub struct SqlFile {
     pub text: String,
 }
 
-/// Reads a `.sql` file for the editor. Nothing else: no other extension, nothing over MAX_SQL_FILE, nothing that is
-/// not UTF-8 text. Each refusal says why. Nothing is run.
-pub fn read_sql(path: &Path) -> Res<SqlFile> {
+/// Reads an open `.sql` file for the editor. Nothing else: no other extension, nothing over MAX_SQL_FILE, nothing that
+/// is not UTF-8 text. Each refusal says why. Nothing is run.
+pub fn read_sql(path: &Path, file: File) -> Res<SqlFile> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")) {
         return Err(DbError::input(format!("{name} is not a .sql file. Only SQL files open in the query editor.")));
     }
-    let meta = std::fs::metadata(path).map_err(|e| DbError::input(format!("{name} could not be read: {e}")))?;
+    let meta = file.metadata().map_err(|e| DbError::input(format!("{name} could not be read: {e}")))?;
     if !meta.is_file() {
         return Err(DbError::input(format!("{name} is not a file.")));
     }
+    let too_big = || DbError::input(format!("{name} is larger than 5 MB; the query editor opens SQL files up to 5 MB."));
     if meta.len() > MAX_SQL_FILE {
-        return Err(DbError::input(format!("{name} is larger than 5 MB; the query editor opens SQL files up to 5 MB.")));
+        return Err(too_big());
     }
-    let bytes = std::fs::read(path).map_err(|e| DbError::input(format!("{name} could not be read: {e}")))?;
+    // Read from the file that was checked, and no further than the limit even if it grew meanwhile.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_SQL_FILE + 1).read_to_end(&mut bytes).map_err(|e| DbError::input(format!("{name} could not be read: {e}")))?;
+    if bytes.len() as u64 > MAX_SQL_FILE {
+        return Err(too_big());
+    }
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
     let text = std::str::from_utf8(bytes).map_err(|_| DbError::input(format!("{name} is not UTF-8 text, so it cannot be opened as SQL.")))?;
     if text.contains('\0') {
@@ -846,9 +845,11 @@ pub fn read_sql(path: &Path) -> Res<SqlFile> {
     Ok(SqlFile { name, text: text.to_string() })
 }
 
+/// A file dropped on the window, once (grants.rs): any other path is refused before the disk is looked at.
 #[tauri::command]
-pub async fn read_sql_file(path: String) -> Res<SqlFile> {
-    tokio::task::spawn_blocking(move || read_sql(Path::new(&path))).await.map_err(|e| DbError::new("db", e.to_string()))?
+pub async fn read_sql_file(app: State<'_, crate::App>, path: String) -> Res<SqlFile> {
+    let file = app.grants.open_dropped(&path)?;
+    tokio::task::spawn_blocking(move || read_sql(Path::new(&path), file)).await.map_err(|e| DbError::new("db", e.to_string()))?
 }
 
 #[cfg(test)]
@@ -856,14 +857,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_paths_are_spent_once_and_only_when_picked() {
-        let saves = SavePaths::default();
-        let picked = "/Users/me/Downloads/orders.csv";
-        assert_eq!(saves.take(picked).unwrap_err().kind, "input", "a path the dialog never returned is refused");
-        saves.allow(picked.to_string());
-        assert!(saves.take("/Users/me/.zshrc").is_err(), "another path is refused");
-        assert!(saves.take(picked).is_ok(), "the picked path is accepted");
-        assert!(saves.take(picked).is_err(), "and only once");
+    fn a_leftover_partial_symlink_is_replaced_not_followed() {
+        let dir = std::env::temp_dir().join(format!("loupe-partial-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (victim, partial) = (dir.join("victim"), dir.join("out.csv.partial"));
+        std::fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, &partial).unwrap();
+        new_partial(&partial).unwrap().write_all(b"export").unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(std::fs::read_to_string(&partial).unwrap(), "export");
+        assert!(!std::fs::symlink_metadata(&partial).unwrap().file_type().is_symlink());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -877,14 +881,16 @@ mod tests {
         };
         // Text comes back as written: comments, blank lines, several statements, CRLF; a BOM is dropped.
         let script = "-- seed\r\nSELECT 1;\n\n/* two */\nselect 'ü' as x;\n";
-        assert_eq!(read_sql(&write("a.sql", script.as_bytes())).unwrap(), SqlFile { name: "a.sql".into(), text: script.into() });
-        assert_eq!(read_sql(&write("B.SQL", b"\xEF\xBB\xBFselect 2;")).unwrap().text, "select 2;");
+        let read = |p: &Path| read_sql(p, File::open(p).unwrap());
+        assert_eq!(read(&write("a.sql", script.as_bytes())).unwrap(), SqlFile { name: "a.sql".into(), text: script.into() });
+        assert_eq!(read(&write("B.SQL", b"\xEF\xBB\xBFselect 2;")).unwrap().text, "select 2;");
         // Refusals say why.
-        let err = |p: &Path| read_sql(p).unwrap_err().message;
+        let err = |p: &Path| read(p).unwrap_err().message;
         assert!(err(&write("notes.txt", b"select 1;")).contains("not a .sql file"));
         assert!(err(&write("latin1.sql", b"select '\xE9';")).contains("not UTF-8"));
         assert!(err(&write("bin.sql", b"select\0")).contains("binary"));
-        assert!(err(&dir.join("missing.sql")).contains("could not be read"));
+        std::fs::create_dir_all(dir.join("folder.sql")).unwrap();
+        assert!(err(&dir.join("folder.sql")).contains("not a file"));
         let big = write("big.sql", &vec![b'-'; (MAX_SQL_FILE + 1) as usize]);
         assert!(err(&big).contains("up to 5 MB"));
         std::fs::remove_dir_all(&dir).unwrap();

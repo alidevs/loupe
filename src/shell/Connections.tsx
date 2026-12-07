@@ -409,9 +409,28 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
                 </div>
               </Labeled>
               {verifies && (
-                <Labeled label="CA certificate path">
-                  <div className="field">
-                    <input {...text} className="mono" value={ca} onChange={(e) => setCa(e.target.value)} placeholder="/path/to/ca.pem" />
+                <Labeled label="CA certificate" note="Leave empty to use the certificates macOS trusts.">
+                  <div className="dbf-row">
+                    <div className="field">
+                      <input {...text} className="mono" aria-label="CA certificate" value={ca.split("/").pop() ?? ""} readOnly placeholder="None chosen" title={ca || undefined} />
+                    </div>
+                    {ca && (
+                      <button type="button" className="btn outline" onClick={() => setCa("")} aria-label="Remove the CA certificate">
+                        <X size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn outline"
+                      onClick={() =>
+                        void api
+                          .pickCaFile()
+                          .then((p) => p && setCa(p))
+                          .catch((e) => useStore.getState().notify(isDbError(e) ? e.message : String(e)))
+                      }
+                    >
+                      Choose…
+                    </button>
                   </div>
                 </Labeled>
               )}

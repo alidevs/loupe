@@ -143,9 +143,9 @@ fn endpoint(engine: &str, host: &str, port: u16, user: &str, database: &str) -> 
     format!("{engine}|{}|{port}|{user}|{database}", host.to_ascii_lowercase())
 }
 
-fn parse(path: &Path, existing: &[ConnConfig]) -> Res<(String, Vec<Parsed>)> {
-    let text = std::fs::read_to_string(path).map_err(|e| DbError::input(format!("Could not read {}: {e}", path.display())))?;
-    let root: Value = serde_json::from_str(&text).map_err(|_| DbError::input("This file is not valid JSON."))?;
+/// `file` is the export's file name, `text` its contents (read by the caller from the file the user picked).
+fn parse(file: &str, text: &str, existing: &[ConnConfig]) -> Res<(String, Vec<Parsed>)> {
+    let root: Value = serde_json::from_str(text).map_err(|_| DbError::input("This file is not valid JSON."))?;
     let conns = root.get("connections").and_then(Value::as_array).ok_or_else(|| DbError::input("This is not a Tabularis connections export: it has no \"connections\" list."))?;
     let groups: HashMap<&str, &str> = root
         .get("groups")
@@ -298,12 +298,11 @@ fn parse(path: &Path, existing: &[ConnConfig]) -> Res<(String, Vec<Parsed>)> {
         p.c.name = p.c.host.clone();
     }
 
-    let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok((file, out))
+    Ok((file.to_string(), out))
 }
 
-pub fn preview(path: &Path, existing: &[ConnConfig]) -> Res<Preview> {
-    let (file, parsed) = parse(path, existing)?;
+pub fn preview(file: &str, text: &str, existing: &[ConnConfig]) -> Res<Preview> {
+    let (file, parsed) = parse(file, text, existing)?;
     Ok(Preview { file, candidates: parsed.into_iter().map(|p| p.c).collect() })
 }
 
@@ -313,9 +312,9 @@ pub type Written = Vec<(String, String)>;
 /// Import the selected candidates; every connection in the file gets an outcome. `environments`, chosen
 /// per key in the UI, wins over the export's own. Existing connections and Keychain items are never
 /// changed, and nothing connects.
-pub fn import(path: &Path, dir: &Path, keys: &[String], environments: &HashMap<String, String>) -> Res<(Vec<Outcome>, Written)> {
+pub fn import(file: &str, text: &str, dir: &Path, keys: &[String], environments: &HashMap<String, String>) -> Res<(Vec<Outcome>, Written)> {
     let mut all = settings::load(dir)?;
-    let (_, parsed) = parse(path, &all)?;
+    let (_, parsed) = parse(file, text, &all)?;
     let mut outcomes = vec![];
     let mut added: Vec<(String, String)> = vec![]; // (id, password) written to the Keychain
     for Parsed { c, password } in parsed {
@@ -387,7 +386,8 @@ mod tests {
     #[test]
     fn sample_export() {
         let existing = vec![ConnConfig { id: "dev".into(), name: "Local assessments".into(), engine: "postgres".into(), host: "127.0.0.1".into(), port: 55442, database: "assessments".into(), user: "loupe".into(), ssl: "require".into(), ..Default::default() }];
-        let p = preview(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../dev/tabularis-sample.json")), &existing).unwrap();
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../dev/tabularis-sample.json")).unwrap();
+        let p = preview("tabularis-sample.json", &text, &existing).unwrap();
         let row = |name: &str| p.candidates.iter().find(|c| c.source_name == name).unwrap();
         let st = |name: &str| row(name).status;
 

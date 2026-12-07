@@ -746,6 +746,8 @@ export const api = {
   pingSession: (id: string) => call<Health>("ping_session", { id }),
   /** Native file picker; null when cancelled. */
   pickImportFile: () => call<string | null>("pick_import_file"),
+  /** Native picker for a connection's CA certificate; null when cancelled. Only a file chosen here (or already saved in a connection) is accepted as sslRootCert. */
+  pickCaFile: () => call<string | null>("pick_ca_file"),
   previewImport: (path: string) => call<ImportPreview>("preview_import", { path }),
   /** Imports the selected keys; returns an outcome for every connection in the file. environments: chosen per key, overriding the export's. */
   importConnections: (path: string, keys: string[], environments: Record<string, Environment>) => call<ImportOutcome[]>("import_connections", { path, keys, environments }),
