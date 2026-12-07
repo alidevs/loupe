@@ -2,6 +2,7 @@
 // result to a file, read-only, row by row, without holding it in memory.
 use crate::db::{self, PageRequest, Pool, PgType, Registry, Session};
 use crate::error::{DbError, Res};
+use crate::grants::Folder;
 use crate::{history, jsontext, lex};
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -693,7 +694,7 @@ pub async fn export(sess: &Session, reg: &Registry, source: &Source, format: For
         return Err(DbError::input("Choose a file name for the export."));
     }
     let partial = partial_of(path);
-    let file = new_partial(&partial).map_err(|e| DbError::input(format!("Could not create {}: {e}", path.display())))?;
+    let (file, folder) = new_partial(&partial).map_err(|e| DbError::input(format!("Could not create {}: {e}", path.display())))?;
     let mut out = Out::new(file, format, headers, false, u64::MAX, progress);
     let timeout_ms = timeout_ms.clamp(500, 86_400_000);
     let (at, t0) = (history::now_ms(), Instant::now());
@@ -702,7 +703,7 @@ pub async fn export(sess: &Session, reg: &Registry, source: &Source, format: For
         Pool::My(pool) => my(sess, pool, reg, &sql, rid, timeout_ms, &mut out).await,
     };
     let written = match ran {
-        Ok(()) => out.finish().and_then(|done| std::fs::rename(&partial, path).map(|_| done).map_err(io_err)),
+        Ok(()) => out.finish().and_then(|done| put_in_place(&partial, path, &folder).map(|_| done).map_err(io_err)),
         Err(e) => {
             drop(out);
             Err(e)
@@ -719,14 +720,25 @@ pub async fn export(sess: &Session, reg: &Registry, source: &Source, format: For
 
 /* Commands -------------------------------------------------------------------- */
 
-/// A new, empty `.partial` beside the file being written. A leftover one is removed first, whatever it is: a symlink
-/// left at that name is deleted, never followed, and the file is created only if nothing took the name meanwhile.
-fn new_partial(partial: &Path) -> io::Result<File> {
+/// A new, empty `.partial` beside the file being written, and the folder it is in. A leftover one is removed first,
+/// whatever it is: a symlink left at that name is deleted, never followed, and the file is created only if nothing took
+/// the name meanwhile.
+fn new_partial(partial: &Path) -> io::Result<(File, Folder)> {
     match std::fs::remove_file(partial) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    std::fs::OpenOptions::new().write(true).create_new(true).open(partial)
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(partial)?;
+    Ok((file, Folder::of(partial)?))
+}
+
+/// Renames the finished `.partial` over `path`, which replaces whatever is there (a symlink is replaced, never written
+/// through), if `path` is still in the folder the `.partial` was created in.
+fn put_in_place(partial: &Path, path: &Path, folder: &Folder) -> io::Result<()> {
+    if !folder.still_holds(path) {
+        return Err(io::Error::other("the folder changed while the file was being written; choose where to save it again"));
+    }
+    std::fs::rename(partial, path)
 }
 
 /// `name` in `dir`, or `stem-2.ext`, `stem-3.ext`… when a file of that name is already there.
@@ -777,15 +789,14 @@ pub async fn export_result(app: State<'_, crate::App>, h: tauri::AppHandle, id: 
     crate::lost(&h, &id, done)
 }
 
-/// Writes `text` to `path` in one piece: a new temporary file beside it, then a rename, which replaces whatever is at
-/// `path` (a symlink there is replaced, never written through).
+/// Writes `text` to `path` in one piece: a new temporary file beside it, then a rename (put_in_place).
 #[tauri::command]
 pub async fn save_text(app: State<'_, crate::App>, path: String, text: String) -> Res<()> {
     app.grants.take_save(&path)?;
     let target = PathBuf::from(&path);
     let write = move || {
         let partial = partial_of(&target);
-        new_partial(&partial).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|_| std::fs::rename(&partial, &target)).inspect_err(|_| {
+        new_partial(&partial).and_then(|(mut f, folder)| f.write_all(text.as_bytes()).and_then(|_| put_in_place(&partial, &target, &folder))).inspect_err(|_| {
             let _ = std::fs::remove_file(&partial);
         })
     };
@@ -863,11 +874,35 @@ mod tests {
         let (victim, partial) = (dir.join("victim"), dir.join("out.csv.partial"));
         std::fs::write(&victim, "keep").unwrap();
         std::os::unix::fs::symlink(&victim, &partial).unwrap();
-        new_partial(&partial).unwrap().write_all(b"export").unwrap();
+        new_partial(&partial).unwrap().0.write_all(b"export").unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         assert_eq!(std::fs::read_to_string(&partial).unwrap(), "export");
         assert!(!std::fs::symlink_metadata(&partial).unwrap().file_type().is_symlink());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_not_put_in_a_folder_swapped_during_the_write() {
+        let root = std::env::temp_dir().join(format!("loupe-swap-{}", uuid::Uuid::new_v4().simple()));
+        let (out, elsewhere) = (root.join("out"), root.join("elsewhere"));
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let target = out.join("a.csv");
+        let partial = partial_of(&target);
+        let (mut f, folder) = new_partial(&partial).unwrap();
+        f.write_all(b"rows").unwrap();
+        // The folder is moved away mid-write and a symlink to another folder takes its name.
+        std::fs::rename(&out, root.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &out).unwrap();
+        assert!(put_in_place(&partial, &target, &folder).unwrap_err().to_string().contains("folder changed"));
+        assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none(), "nothing lands in the other folder");
+        // Unchanged, it goes in place.
+        let t2 = elsewhere.join("b.csv");
+        let (mut f, folder) = new_partial(&partial_of(&t2)).unwrap();
+        f.write_all(b"ok").unwrap();
+        put_in_place(&partial_of(&t2), &t2, &folder).unwrap();
+        assert_eq!(std::fs::read_to_string(&t2).unwrap(), "ok");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

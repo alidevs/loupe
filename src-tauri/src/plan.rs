@@ -112,7 +112,7 @@ mod live {
 
     fn conn(engine: &str, user: &str, environment: &str) -> ConnConfig {
         let (port, db) = if engine == "postgres" { (55442, "assessments") } else { (53316, "storefront") };
-        ConnConfig { id: "t-plan".into(), name: "t-plan".into(), engine: engine.into(), host: "127.0.0.1".into(), port, database: db.into(), user: user.into(), ssl: "require".into(), ssl_root_cert: None, environment: Some(environment.into()), allow_write: false }
+        ConnConfig { id: "t-plan".into(), name: "t-plan".into(), engine: engine.into(), host: "127.0.0.1".into(), port, database: db.into(), user: user.into(), ssl: "require".into(), ssl_root_cert: None, ssl_root_cert_pem: None, environment: Some(environment.into()), allow_write: false }
     }
 
     async fn explain(s: &Session, reg: &Registry, sql: &str, rid: &str, timeout_ms: u64, analyze: bool) -> Res<Explained> {

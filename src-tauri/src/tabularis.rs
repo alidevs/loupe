@@ -344,6 +344,7 @@ pub fn import(file: &str, text: &str, dir: &Path, keys: &[String], environments:
             user: c.user.clone(),
             ssl: c.ssl.clone().unwrap_or_default(),
             ssl_root_cert: c.ssl_root_cert.clone(),
+            ssl_root_cert_pem: None,
             environment: environments.get(&c.key).cloned().or_else(|| c.environment.clone()),
             allow_write: false,
         };

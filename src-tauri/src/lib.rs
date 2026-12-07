@@ -89,12 +89,14 @@ impl App {
     fn dir(&self) -> PathBuf {
         self.dir.lock().unwrap().clone()
     }
-    /// A CA certificate path from the window is read only when the user chose that file (grants.rs).
-    fn ca_allowed(&self, config: &ConnConfig) -> Res<()> {
-        match config.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
-            Some(ca) => self.grants.ca_allowed(ca, &settings::load(&self.dir())?),
-            None => Ok(()),
-        }
+    /// A CA certificate path from the window is read only when the user chose that file, and only as a PEM
+    /// certificate; the bytes read are what the driver uses (grants.rs).
+    fn check_ca(&self, config: &mut ConnConfig) -> Res<()> {
+        config.ssl_root_cert_pem = match config.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
+            Some(ca) => Some(self.grants.ca_pem(ca, &settings::load(&self.dir())?)?),
+            None => None,
+        };
+        Ok(())
     }
     fn config(&self, id: &str) -> Res<ConnConfig> {
         settings::load(&self.dir())?.into_iter().find(|c| c.id == id).ok_or_else(|| DbError::input("This connection no longer exists."))
@@ -227,7 +229,7 @@ fn list_connections(app: State<'_, App>) -> Res<Vec<ConnConfig>> {
 #[tauri::command]
 fn save_connection(app: State<'_, App>, mut config: ConnConfig, password: Option<String>) -> Res<ConnConfig> {
     config.validate()?;
-    app.ca_allowed(&config)?;
+    app.check_ca(&mut config)?;
     if config.id.is_empty() {
         config.id = uuid::Uuid::new_v4().to_string();
     }
@@ -272,9 +274,9 @@ async fn delete_connection(app: State<'_, App>, h: tauri::AppHandle, id: String)
 }
 
 #[tauri::command]
-async fn test_connection(app: State<'_, App>, config: ConnConfig, password: Option<String>) -> Res<Tested> {
+async fn test_connection(app: State<'_, App>, mut config: ConnConfig, password: Option<String>) -> Res<Tested> {
     config.validate()?;
-    app.ca_allowed(&config)?;
+    app.check_ca(&mut config)?;
     let pw = match password {
         Some(p) => p,
         None if config.id.is_empty() => String::new(),
@@ -290,9 +292,9 @@ async fn test_connection(app: State<'_, App>, config: ConnConfig, password: Opti
 /// The databases a server shows the form's account, through one temporary connection made with the form's settings
 /// (password: null uses the saved connection's own password; an unsaved one has none). Nothing is saved and no session changes.
 #[tauri::command]
-async fn discover_databases(app: State<'_, App>, config: ConnConfig, password: Option<String>, request_id: String) -> Res<discover::Discovered> {
+async fn discover_databases(app: State<'_, App>, mut config: ConnConfig, password: Option<String>, request_id: String) -> Res<discover::Discovered> {
     config.validate()?;
-    app.ca_allowed(&config)?;
+    app.check_ca(&mut config)?;
     let pw = match password {
         Some(p) => p,
         None if settings::load(&app.dir())?.iter().any(|c| c.id == config.id) => app.password(&config.id, None)?,
@@ -748,14 +750,12 @@ async fn pick_import_file(app: tauri::AppHandle, state: State<'_, App>) -> Res<O
 #[tauri::command]
 async fn pick_ca_file(app: tauri::AppHandle, state: State<'_, App>) -> Res<Option<String>> {
     let Some(path) = pick_one(&app, "Choose the CA certificate", ("Certificate", &["pem", "crt", "cer"]), false).await? else { return Ok(None) };
-    state.grants.picked_ca(&path).map(Some).ok_or_else(|| DbError::input("That file cannot be read."))
+    state.grants.picked_ca(&path).map(Some)
 }
 
-/// The picked import file's name and text.
-fn import_text(app: &App, path: &str, spend: bool) -> Res<(String, String)> {
-    use std::io::Read;
-    let mut text = String::new();
-    app.grants.open_import(path, spend)?.read_to_string(&mut text).map_err(|_| DbError::input("This file is not valid JSON."))?;
+/// The picked import file's name and text (the same text for the preview and the import).
+fn import_text(app: &App, path: &str, spend: bool) -> Res<(String, Arc<str>)> {
+    let text = app.grants.import_text(path, spend)?;
     let file = std::path::Path::new(path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     Ok((file, text))
 }
@@ -891,6 +891,35 @@ mod live {
     }
     fn code(r: Res<Exec>) -> String {
         r.err().and_then(|e| e.code).unwrap_or_default()
+    }
+
+    /// The CA certificate reaches the driver as the bytes Loupe checked (ConnConfig::ssl_root_cert_pem): with them the
+    /// path is never opened, the server's own CA verifies it, and an unrelated CA does not. PostgreSQL only: the dev
+    /// MySQL's auto-generated certificate is valid for ten years, longer than macOS accepts for a TLS server, so it can
+    /// never be verified; there the test shows the bytes were used (a certificate error, not a missing file).
+    #[tokio::test]
+    #[ignore]
+    async fn the_driver_verifies_with_the_ca_bytes_it_is_given() {
+        history_on();
+        let cat = |c: &str, f: &str| std::process::Command::new("docker").args(["exec", c, "cat", f]).output().unwrap().stdout;
+        let dir = std::env::temp_dir().join(format!("loupe-ca-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = std::process::Command::new("openssl").args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=elsewhere", "-keyout"]).arg(dir.join("k")).arg("-out").arg(dir.join("c")).output().unwrap();
+        assert!(st.status.success());
+        let unrelated = std::fs::read(dir.join("c")).unwrap();
+        let cfg = |engine: &str, port, ssl: &str, pem: &[u8]| ConnConfig { engine: engine.into(), host: "127.0.0.1".into(), port, user: "loupe".into(), ssl: ssl.into(), ssl_root_cert: Some("/nonexistent/ca.pem".into()), ssl_root_cert_pem: Some(pem.to_vec()), ..Default::default() };
+
+        // dev/postgres-ssl.sh: the server's certificate is signed by ca.crt for localhost and 127.0.0.1.
+        let pg_ca = cat("loupe-dev-postgres", "/var/lib/postgresql-ssl/ca.crt");
+        assert!(pg_ca.starts_with(b"-----BEGIN CERTIFICATE-----"), "restart loupe-dev-postgres after updating dev/postgres-ssl.sh");
+        db::open(&cfg("postgres", 55442, "verify-full", &pg_ca), "assessments", "loupe-dev", 1).await.unwrap_or_else(|e| panic!("{}", e.message)).close().await;
+        let e = db::open(&cfg("postgres", 55442, "verify-full", &unrelated), "assessments", "loupe-dev", 1).await.err().expect("an unrelated CA must not verify the server");
+        assert!(e.message.contains("TLS"), "{}", e.message);
+
+        let my_ca = cat("loupe-dev-mysql", "/var/lib/mysql/ca.pem");
+        let e = db::open(&cfg("mysql", 53316, "verify-ca", &my_ca), "storefront", "loupe-dev", 1).await.err().expect("see above");
+        assert!(!e.message.contains("No such file") && !e.message.contains("nonexistent"), "{}", e.message);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
     /// The SQL workspace's result, read twice: collected, and streamed as JSON chunks the way the webview gets it.
     /// The streamed rows are the ones returned, so every check on them checks what the webview receives.

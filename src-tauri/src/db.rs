@@ -128,8 +128,10 @@ pub(crate) fn pg_options(cfg: &ConnConfig, database: &str, password: &str) -> Pg
             "verify-full" => PgSslMode::VerifyFull,
             _ => PgSslMode::Prefer,
         });
-    if let Some(ca) = cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
-        o = o.ssl_root_cert(ca);
+    if let Some(pem) = root_cert(cfg) {
+        o = o.ssl_root_cert_from_pem(pem);
+    } else if let Some(ca) = cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
+        o = o.ssl_root_cert(ca); // unreadable: the driver reports why when it connects
     }
     o
 }
@@ -151,10 +153,18 @@ pub(crate) fn my_options(cfg: &ConnConfig, database: &str, password: &str) -> My
     if !database.is_empty() {
         o = o.database(database);
     }
-    if let Some(ca) = cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
-        o = o.ssl_ca(ca);
+    if let Some(pem) = root_cert(cfg) {
+        o = o.ssl_ca_from_pem(pem);
+    } else if let Some(ca) = cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
+        o = o.ssl_ca(ca); // unreadable: the driver reports why when it connects
     }
     o
+}
+
+/// The CA certificate as bytes, so the driver never opens a path: the bytes checked for a path from the window, else
+/// the saved connection's own file, read once when the connection options are built.
+fn root_cert(cfg: &ConnConfig) -> Option<Vec<u8>> {
+    cfg.ssl_root_cert_pem.clone().or_else(|| std::fs::read(cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty())?).ok())
 }
 
 /// sql_mode flags that change how MySQL reads quotes, and the combined modes that turn them on. Agents' statements

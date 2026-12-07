@@ -21,6 +21,10 @@ pub struct ConnConfig {
     pub user: String,
     pub ssl: String, // disable | prefer | require | verify-ca | verify-full
     pub ssl_root_cert: Option<String>,
+    /// The CA file's bytes as checked when a path came from the window (grants.rs): the driver gets exactly these.
+    /// Never saved and never sent to the window.
+    #[serde(skip)]
+    pub ssl_root_cert_pem: Option<Vec<u8>>,
     /// production | staging | local. Context for the UI; the one restriction it carries is agent writes below. None: not chosen yet.
     #[serde(default)]
     pub environment: Option<String>,

@@ -7,13 +7,17 @@
 // the file, or for a save of the folder, at the moment it was granted. A different spelling of the same file (`..`,
 // `//`, a symlinked folder) is not the string that was granted, and a file swapped for another one or for a symlink
 // afterwards no longer has the identity that was granted: a read checks the identity of the file it actually opened.
+//
+// The adversary here is the page (content Loupe displays running as script). Programs running as the user are outside
+// Loupe's boundary (SECURITY.md); the identity checks narrow what such a program can redirect but are not meant to
+// stop it, so the remaining gaps between a check and the system call after it are left as they are.
 use crate::error::{DbError, Res};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// One file (or folder) on one volume.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -33,6 +37,21 @@ impl FileId {
     }
 }
 
+/// The folder a file at a path is written in, as it was when the write began.
+pub struct Folder(FileId);
+
+impl Folder {
+    pub fn of(path: &Path) -> io::Result<Self> {
+        FileId::at(path.parent().unwrap_or(Path::new("."))).map(Folder)
+    }
+
+    /// Whether `path`'s folder is still the folder the write began in: checked before the finished file is renamed
+    /// into place, so a folder swapped during a long export does not receive it.
+    pub fn still_holds(&self, path: &Path) -> bool {
+        Folder::of(path).is_ok_and(|now| now.0 == self.0)
+    }
+}
+
 pub const NOT_SAVED: &str = "Choose where to save the file first. Loupe writes only to a location picked in the save dialog.";
 pub const NOT_DROPPED: &str = "Drop the SQL file on the editor to open it. Loupe opens only files dropped on its window.";
 pub const NOT_IMPORTED: &str = "Choose the Tabularis export with Import first. Loupe reads only the file picked in the dialog.";
@@ -46,7 +65,7 @@ struct State {
     /// The files of the last drop on the window; each spent when read.
     dropped: HashMap<String, FileId>,
     /// The file the import dialog returned last: previewed as often as needed, spent by the import.
-    import: Option<(String, FileId)>,
+    import: Option<Import>,
     /// Files Loupe wrote for the user during this launch: Finder may show them.
     written: HashMap<String, FileId>,
     /// CA certificates picked in the file dialog during this launch.
@@ -115,26 +134,30 @@ impl Grants {
     pub fn picked_import(&self, path: &Path) -> Option<String> {
         let id = FileId::at(path).ok()?;
         let key = shown(path);
-        self.state().import = Some((key.clone(), id));
+        self.state().import = Some(Import { path: key.clone(), id, text: None });
         Some(key)
     }
 
-    /// Opens the picked import file; `spend` ends the permission (the import itself).
-    pub fn open_import(&self, path: &str, spend: bool) -> Res<File> {
-        let id = {
-            let mut s = self.state();
-            match &s.import {
-                Some((p, id)) if p == path => {
-                    let id = *id;
-                    if spend {
-                        s.import = None;
-                    }
-                    id
-                }
-                _ => return Err(DbError::input(NOT_IMPORTED)),
+    /// The picked import file's text, read once: the preview and the import work on the same bytes, so the import
+    /// does exactly what the preview showed even if the file changes in between. `spend` ends the permission (the
+    /// import itself).
+    pub fn import_text(&self, path: &str, spend: bool) -> Res<Arc<str>> {
+        let mut s = self.state();
+        let Some(pick) = s.import.as_mut().filter(|i| i.path == path) else { return Err(DbError::input(NOT_IMPORTED)) };
+        let text = match &pick.text {
+            Some(t) => t.clone(),
+            None => {
+                let mut t = String::new();
+                open_same(path, pick.id)?.read_to_string(&mut t).map_err(|_| DbError::input("This file is not valid JSON."))?;
+                let t: Arc<str> = t.into();
+                pick.text = Some(t.clone());
+                t
             }
         };
-        open_same(path, id)
+        if spend {
+            s.import = None;
+        }
+        Ok(text)
     }
 
     /// Loupe finished writing `path` for the user.
@@ -153,34 +176,54 @@ impl Grants {
         }
     }
 
-    /// The CA dialog returned `path`.
-    pub fn picked_ca(&self, path: &Path) -> Option<String> {
-        let id = FileId::at(path).ok()?;
+    /// The CA dialog returned `path`: a PEM certificate, recorded as the file it is now.
+    pub fn picked_ca(&self, path: &Path) -> Res<String> {
         let key = shown(path);
+        let f = File::open(path).map_err(|e| DbError::input(format!("{} could not be read: {e}", name(&key))))?;
+        let id = f.metadata().map(|m| FileId::of(&m)).map_err(|e| DbError::input(format!("{} could not be read: {e}", name(&key))))?;
+        pem(&key, f)?;
         self.state().ca.insert(key.clone(), id);
-        Some(key)
+        Ok(key)
     }
 
-    /// Whether a connection may read the CA file at `path`: one already saved in a connection (the user chose it
-    /// before), or one picked in the dialog that is still the same file.
-    // ponytail: the driver opens the CA file by path when it connects, after this check; a local process that swaps
-    // the file in between is not stopped. Passing the PEM bytes to sqlx (ssl_root_cert_from_pem) would close that.
-    pub fn ca_allowed(&self, path: &str, saved: &[crate::settings::ConnConfig]) -> Res<()> {
-        if saved.iter().any(|c| c.ssl_root_cert.as_deref() == Some(path)) {
-            return Ok(());
-        }
-        let id = *self.state().ca.get(path).ok_or_else(|| DbError::input(NOT_CA))?;
-        match FileId::at(Path::new(path)) {
-            Ok(now) if now == id => Ok(()),
-            _ => Err(DbError::input(format!("{} changed after you chose it. Choose it again.", name(path)))),
-        }
+    /// The certificate bytes a connection verifies its server with, for a CA path from the window: one already saved
+    /// in a connection (the user chose it before), or one picked in the dialog that is still the same file. The driver
+    /// is given these bytes, never the path, so it uses exactly the file that was checked.
+    pub fn ca_pem(&self, path: &str, saved: &[crate::settings::ConnConfig]) -> Res<Vec<u8>> {
+        let file = if saved.iter().any(|c| c.ssl_root_cert.as_deref() == Some(path)) {
+            File::open(path).map_err(|e| DbError::input(format!("{} could not be read: {e}", name(path))))?
+        } else {
+            let id = *self.state().ca.get(path).ok_or_else(|| DbError::input(NOT_CA))?;
+            open_same(path, id)?
+        };
+        pem(path, file)
     }
+}
+
+/// The picked import file and, once read, its text.
+struct Import {
+    path: String,
+    id: FileId,
+    text: Option<Arc<str>>,
+}
+
+/// The largest CA file read: a bundle of every public root is about 300 KB.
+const MAX_CA: u64 = 4 * 1024 * 1024;
+
+/// A file's bytes, if they hold a PEM certificate (what the driver expects).
+fn pem(path: &str, f: File) -> Res<Vec<u8>> {
+    let mut bytes = vec![];
+    f.take(MAX_CA + 1).read_to_end(&mut bytes).map_err(|e| DbError::input(format!("{} could not be read: {e}", name(path))))?;
+    if bytes.len() as u64 > MAX_CA || !bytes.windows(27).any(|w| w == b"-----BEGIN CERTIFICATE-----") {
+        return Err(DbError::input(format!("{} is not a PEM certificate. Choose the CA file that starts with -----BEGIN CERTIFICATE-----.", name(path))));
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::Write;
 
     fn dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("loupe-grants-{tag}-{}", uuid::Uuid::new_v4().simple()));
@@ -289,21 +332,25 @@ mod tests {
     }
 
     #[test]
-    fn an_import_is_previewed_freely_and_imported_once() {
+    fn an_import_is_previewed_freely_and_imported_once_from_the_same_bytes() {
         let d = dir("import");
         let (f, other) = (d.join("export.json"), d.join("other.json"));
-        std::fs::write(&f, "{}").unwrap();
+        std::fs::write(&f, r#"{"v":1}"#).unwrap();
         std::fs::write(&other, "{}").unwrap();
         let g = Grants::default();
-        assert_eq!(g.open_import(&shown(&f), false).unwrap_err().message, NOT_IMPORTED);
+        assert_eq!(g.import_text(&shown(&f), false).unwrap_err().message, NOT_IMPORTED);
         let key = g.picked_import(&f).unwrap();
-        assert_eq!(g.open_import(&shown(&other), false).unwrap_err().message, NOT_IMPORTED);
-        assert!(g.open_import(&key, false).is_ok() && g.open_import(&key, false).is_ok(), "preview twice");
-        assert!(g.open_import(&key, true).is_ok(), "import");
-        assert_eq!(g.open_import(&key, true).unwrap_err().message, NOT_IMPORTED, "spent");
+        assert_eq!(g.import_text(&shown(&other), false).unwrap_err().message, NOT_IMPORTED);
+        assert_eq!(&*g.import_text(&key, false).unwrap(), r#"{"v":1}"#, "preview");
+        // The file is rewritten in place (same inode) after the preview: the import still uses what was previewed.
+        std::fs::OpenOptions::new().write(true).truncate(true).open(&f).unwrap().write_all(br#"{"v":2}"#).unwrap();
+        assert_eq!(&*g.import_text(&key, false).unwrap(), r#"{"v":1}"#, "second preview");
+        assert_eq!(&*g.import_text(&key, true).unwrap(), r#"{"v":1}"#, "import");
+        assert_eq!(g.import_text(&key, true).unwrap_err().message, NOT_IMPORTED, "spent");
         g.picked_import(&f).unwrap();
+        assert_eq!(&*g.import_text(&key, false).unwrap(), r#"{"v":2}"#, "a new pick reads the file again");
         g.picked_import(&other).unwrap();
-        assert_eq!(g.open_import(&key, false).unwrap_err().message, NOT_IMPORTED, "a later pick replaces it");
+        assert_eq!(g.import_text(&key, false).unwrap_err().message, NOT_IMPORTED, "a later pick replaces it");
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -323,23 +370,29 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
+    const CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+
     #[test]
-    fn ca_files_are_picked_or_already_saved() {
+    fn ca_files_are_picked_or_already_saved_and_given_as_the_checked_bytes() {
         let d = dir("ca");
-        let (picked, saved, other) = (d.join("picked.pem"), d.join("saved.pem"), d.join("other.pem"));
+        let (picked, saved, other, junk) = (d.join("picked.pem"), d.join("saved.pem"), d.join("other.pem"), d.join("junk.pem"));
         for p in [&picked, &saved, &other] {
-            std::fs::write(p, "-----").unwrap();
+            std::fs::write(p, CERT).unwrap();
         }
+        std::fs::write(&junk, "not a certificate").unwrap();
         let conns = [crate::settings::ConnConfig { ssl_root_cert: Some(shown(&saved)), ..Default::default() }];
         let g = Grants::default();
-        assert!(g.ca_allowed(&shown(&saved), &conns).is_ok(), "already in a saved connection");
-        assert_eq!(g.ca_allowed(&shown(&other), &conns).unwrap_err().message, NOT_CA);
-        assert_eq!(g.ca_allowed(&shown(&d.join("missing.pem")), &conns).unwrap_err().message, NOT_CA, "same answer");
+        assert_eq!(g.ca_pem(&shown(&saved), &conns).unwrap(), CERT.as_bytes(), "already in a saved connection");
+        assert_eq!(g.ca_pem(&shown(&other), &conns).unwrap_err().message, NOT_CA);
+        assert_eq!(g.ca_pem(&shown(&d.join("missing.pem")), &conns).unwrap_err().message, NOT_CA, "same answer");
+        assert!(g.picked_ca(&junk).unwrap_err().message.contains("not a PEM certificate"));
+        assert_eq!(g.ca_pem(&shown(&junk), &conns).unwrap_err().message, NOT_CA, "a refused pick grants nothing");
         let key = g.picked_ca(&picked).unwrap();
-        assert!(g.ca_allowed(&key, &conns).is_ok() && g.ca_allowed(&key, &conns).is_ok(), "tested, then saved");
+        assert_eq!(g.ca_pem(&key, &conns).unwrap(), CERT.as_bytes());
+        assert!(g.ca_pem(&key, &conns).is_ok(), "tested, then saved");
         std::fs::remove_file(&picked).unwrap();
         std::os::unix::fs::symlink(&other, &picked).unwrap();
-        assert!(g.ca_allowed(&key, &conns).unwrap_err().message.contains("changed after you chose it"));
+        assert!(g.ca_pem(&key, &conns).unwrap_err().message.contains("changed after you chose it"));
         std::fs::remove_dir_all(&d).unwrap();
     }
 }
