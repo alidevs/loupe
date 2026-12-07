@@ -21,6 +21,7 @@ mod mcp;
 mod script;
 mod menu;
 mod plan;
+mod queries;
 mod relations;
 mod settings;
 mod tx;
@@ -833,7 +834,7 @@ pub fn run() {
             app.state::<App>().mcp.start(app.handle().clone(), dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
+        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
         .build(tauri::generate_context!())
         .expect("error while building Loupe")
         .run(|h, e| {

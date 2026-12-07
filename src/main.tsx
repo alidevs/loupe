@@ -10,6 +10,7 @@ import { CrashBoundary } from "./shell/Crash";
 import { logCrash } from "./shell/crashReport";
 import { useStore } from "./store";
 import { startSettingsEffects } from "./data/settings";
+import { hydrate } from "./data/queries";
 
 // Lets screenshot automation drive navigation in development.
 if (import.meta.env.DEV) Object.assign(window, { loupe: useStore });
@@ -36,8 +37,11 @@ new MutationObserver((records) => {
     });
 }).observe(document.documentElement, { childList: true, subtree: true });
 
-createRoot(document.getElementById("root")!, { onCaughtError: logCrash, onUncaughtError: logCrash }).render(
-  <CrashBoundary>
-    <App />
-  </CrashBoundary>,
+// Saved queries are read before the first render: a query page restored at launch shows its own text, never a blank.
+void hydrate().finally(() =>
+  createRoot(document.getElementById("root")!, { onCaughtError: logCrash, onUncaughtError: logCrash }).render(
+    <CrashBoundary>
+      <App />
+    </CrashBoundary>,
+  ),
 );

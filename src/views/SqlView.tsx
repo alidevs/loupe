@@ -31,6 +31,7 @@ import { AnalyzeConfirm } from "../plan/AnalyzeConfirm";
 import { countInto, patchOpen, rowsLine, settle, TX_IDLE, txKey, txOutcome, useTx, type Pending } from "../sql/tx";
 import { moved, PENDING_NOTE, pendingRead, TEMP_NOTE, VARS_NOTE, WriteConfirm, type Checked } from "../sql/WriteMode";
 import { ScriptConfirm } from "../sql/Script";
+import { memory, persist, saveViewsSoon, tabId, views, type Saved, type Tab } from "../data/queries";
 
 const TIMEOUT_MS = 120000;
 /** The editor never gets shorter than this once results show, nor the results. */
@@ -41,64 +42,9 @@ let lastBodyH = 600;
 const baseName = (path: string) => path.split("/").pop() || path;
 
 /* Queries: one per query page ---------------------------------------------- */
-interface Tab {
-  id: string;
-  name: string;
-  text: string;
-  /** The database this query runs in, when it is not the connection tab's own. */
-  db?: string;
-  /** The text it started with: closing its page asks only when the text now differs from it and is not empty. */
-  base?: string;
-  /** Where its caret and scroll were last (saved with it, so they come back after a restart). */
-  anchor?: number;
-  head?: number;
-  top?: number;
-  /** Handed over by a coding agent (open_in_loupe): the page says so. */
-  agent?: { client: string; at: number };
-}
-
-interface Saved {
-  tabs: Tab[];
-  active: string;
-  next: number; // number for the next "Query n"
-}
-
-// Query texts outlive the view (memory) and the app (localStorage): leaving the SQL workspace, or restarting, finds the same queries.
-// Each query page shows one of them (Loc.query); `active` is the one last in front.
-const memory = new Map<string, Saved>();
-// One localStorage entry per connection/database, so saving the query being typed writes that entry only. Entries saved
-// before (all in one LEGACY blob) are read from it until their own entry exists; the blob itself is left as it was.
-const TABS = "loupe.sql.tabs.v2:";
-const LEGACY = "loupe.sql.tabs.v1";
-let tabSeq = 0;
-const tabId = () => `q${++tabSeq}`;
-let legacy: Record<string, Saved | undefined> | null = null;
-
-function loadSaved(key: string): Saved | undefined {
-  const m = memory.get(key);
-  if (m) return m;
-  try {
-    const own = localStorage.getItem(TABS + key);
-    const s = own !== null ? (JSON.parse(own) as Saved | undefined) : (legacy ??= JSON.parse(localStorage.getItem(LEGACY) ?? "{}") as Record<string, Saved | undefined>)[key];
-    if (!s?.tabs?.length || !s.tabs.every((t) => typeof t.id === "string" && typeof t.text === "string" && typeof t.name === "string")) return undefined;
-    for (const t of s.tabs) tabSeq = Math.max(tabSeq, Number(t.id.slice(1)) || 0);
-    for (const t of s.tabs) if (typeof t.anchor === "number" && typeof t.head === "number") views.set(txKey(key, t.id), { anchor: t.anchor, head: t.head, top: t.top ?? 0 });
-    memory.set(key, s);
-    return s;
-  } catch {
-    return undefined;
-  }
-}
-
-function persist(key: string, s: Saved) {
-  try {
-    localStorage.setItem(TABS + key, JSON.stringify({ ...s, tabs: s.tabs.map((t) => ({ ...t, ...views.get(txKey(key, t.id)) })) }));
-  } catch {
-    /* a full or blocked store only costs the restart restore */
-  }
-}
-// The query being typed reaches storage 400 ms after the last key; a reload (the crash screen's, or ⌘R) writes it now.
-window.addEventListener("pagehide", () => memory.forEach((s, key) => persist(key, s)));
+// Query texts outlive the view and the app (data/queries.ts): leaving the SQL workspace, or restarting, finds the same
+// queries. Each query page shows one of them (Loc.query); `active` is the one last in front.
+const loadSaved = (key: string): Saved | undefined => memory.get(key);
 
 /** One tab reading the first table of the database. PostgreSQL qualifies tables outside public. */
 function fresh(engine: Engine, db: Database): Saved {
@@ -236,21 +182,11 @@ interface Xp {
   steps: { label: string; test: (r: Row) => boolean }[];
 }
 const explorations = new WeakMap<Res, Xp>();
-/** Where each query's caret and scroll were last, saved with the query so they come back after a restart. */
-const views = new Map<string, { anchor: number; head: number; top: number }>();
 /** Queries whose saved view was applied this session: after that the editor itself holds the exact state (undo history too). */
 const restored = new Set<string>();
 /** Each query's statement status as its editor last reported it: a query page shown again starts with it, not a blank to correct. */
 const stmtSeen = new Map<string, StmtStatus>();
 const NO_STMTS: StmtStatus = { count: 0, current: null, checked: 0, selection: false };
-let viewTimer = 0;
-function saveViewsSoon(key: string) {
-  window.clearTimeout(viewTimer);
-  viewTimer = window.setTimeout(() => {
-    const s = memory.get(key);
-    if (s) persist(key, s);
-  }, 800);
-}
 
 /**
  * ⌘T: a new, empty query page in the connection tab in front, in the database the page in front works in (a query

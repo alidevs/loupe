@@ -448,6 +448,12 @@ export interface HistoryEntry {
   rows: number | null; // rows returned
   affected: number | null; // rows changed
 }
+/** Saved query entries as the backend keeps them (src-tauri/src/queries.rs). `saved` is unchecked: see data/queries.ts. */
+export interface QueriesLoaded {
+  entries: { key: string; saved: unknown }[];
+  unreadable: string[];
+}
+
 export interface HistoryQuery {
   search?: string | null; // substring of the SQL, case-insensitive
   connId?: string | null;
@@ -748,6 +754,10 @@ export const api = {
   pickImportFile: () => call<string | null>("pick_import_file"),
   /** Native picker for a connection's CA certificate; null when cancelled. Only a file chosen here (or already saved in a connection) is accepted as sslRootCert. */
   pickCaFile: () => call<string | null>("pick_ca_file"),
+  /** Every saved query entry (one per connection/database), and files that could not be read (kept aside). */
+  queriesLoad: () => call<QueriesLoaded>("queries_load"),
+  /** Saves one connection/database's queries (`saved`: the entry as JSON text), atomically. */
+  queriesSave: (key: string, saved: string) => call<void>("queries_save", { key, saved }),
   previewImport: (path: string) => call<ImportPreview>("preview_import", { path }),
   /** Imports the selected keys; returns an outcome for every connection in the file. environments: chosen per key, overriding the export's. */
   importConnections: (path: string, keys: string[], environments: Record<string, Environment>) => call<ImportOutcome[]>("import_connections", { path, keys, environments }),
