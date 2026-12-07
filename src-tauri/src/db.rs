@@ -1528,7 +1528,7 @@ pub(crate) async fn pg_script(sess: &Session, conn: &mut sqlx::PgConnection, sql
                             }
                             Err(_) => HashMap::new(),
                         },
-                        _ => sess.pg_types.lock().unwrap().clone(),
+                        _ => known_types(sess, &oids),
                     };
                     columns = row.columns().iter().zip(&oids).map(|(c, &oid)| ResultColumn { name: c.name().to_string(), ty: pg_type_name(oid, &types), category: pg_category(oid, &types), origin: None }).collect();
                 }
@@ -1744,8 +1744,9 @@ fn missing<V>(cache: &Mutex<HashMap<u32, V>>, want: &[u32]) -> Vec<i64> {
 /// read in one round trip: both lookups go in one message over the simple protocol, their oids written as integer
 /// literals (numbers only, so nothing can be injected). A domain over an array may need its element in another.
 async fn pg_lookup(sess: &Session, conn: &mut sqlx::PgConnection, oids: Vec<u32>, rels: Vec<u32>) -> Res<(HashMap<u32, PgType>, HashMap<u32, Rel>)> {
-    let mut want = oids;
-    let mut rels = missing(&sess.pg_rels, &rels);
+    let mut want = oids.clone();
+    let asked = rels;
+    let mut rels = missing(&sess.pg_rels, &asked);
     for _ in 0..3 {
         let types = missing(&sess.pg_types, &want);
         if types.is_empty() && rels.is_empty() {
@@ -1786,7 +1787,25 @@ async fn pg_lookup(sess: &Session, conn: &mut sqlx::PgConnection, oids: Vec<u32>
         }
         (want, rels) = (next, vec![]);
     }
-    Ok((sess.pg_types.lock().unwrap().clone(), sess.pg_rels.lock().unwrap().clone()))
+    let cache = sess.pg_rels.lock().unwrap();
+    Ok((known_types(sess, &oids), asked.iter().filter_map(|r| Some((*r, cache.get(r)?.clone()))).collect()))
+}
+
+/// What the session's cache has of these types and their element types: only those, not the whole cache, which grows
+/// with every relation and type the session has seen.
+fn known_types(sess: &Session, oids: &[u32]) -> HashMap<u32, PgType> {
+    let cache = sess.pg_types.lock().unwrap();
+    let mut out = HashMap::new();
+    let mut todo = oids.to_vec();
+    while let Some(o) = todo.pop() {
+        if let Some(t) = cache.get(&o).filter(|_| !out.contains_key(&o)) {
+            if t.elem != 0 {
+                todo.push(t.elem);
+            }
+            out.insert(o, t.clone());
+        }
+    }
+    out
 }
 
 pub(crate) async fn pg_types(sess: &Session, conn: &mut sqlx::PgConnection, oids: Vec<u32>) -> Res<HashMap<u32, PgType>> {
