@@ -16,6 +16,8 @@ Reads run read-only, enforced by the server. A change runs in a transaction that
 
 **Query History** (<kbd>⌘Y</kbd>) keeps every statement you ran, and every Run Script run under Script runs.
 
+Query pages are saved as you type, each connection's in its own file in Loupe's data folder. Quitting with <kbd>⌘Q</kbd>, the menu, the Dock or by closing the last window waits until the last change is saved. A quit sent by a script or another app (`osascript -e 'quit app "Loupe"'`) ends Loupe without waiting or asking: up to half a second of typing may not be saved, and open transactions are not asked about (the server rolls them back when their connection closes).
+
 ## Dashboards
 
 Each chart is a query. Pick from numbers, gauges, lines, areas, bars, combos, waterfalls, donuts, funnels, treemaps, histograms, box plots, scatter plots, heatmaps, calendars, tables and Markdown notes, add typed variables (text, number, yes/no, date, date range, dropdowns, including dropdowns filled by SQL), and refresh on a schedule. Widget queries run read-only and bounded. On Production nothing runs until you ask, and refresh never runs more often than once a minute.
