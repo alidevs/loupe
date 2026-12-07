@@ -26,6 +26,8 @@ libc = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 keyring = { version = "3", features = ["apple-native"] }
 uuid = { version = "1", features = ["v4"] }
+# Saved-query file names (src/queries.rs): a fixed length whatever the database name. Already in the tree (sqlx).
+sha2 = "0.10"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
 rmcp = { version = "3.9", default-features = false, features = ["server"] }

@@ -69,6 +69,9 @@ export async function hydrate() {
     return;
   }
   for (const e of loaded.entries) if (valid(e.saved)) adopt(e.key, e.saved);
+  // An entry on disk is the only one of its key from now on, even emptied (all its pages closed): the localStorage copy
+  // an earlier version left is never read again.
+  const onDisk = new Set(loaded.entries.map((e) => e.key));
   if (loaded.unreadable.length) say(`A saved queries file could not be read. It was kept aside: ${loaded.unreadable.join(", ")}`);
 
   const local = (k: string) => {
@@ -86,7 +89,7 @@ export async function hydrate() {
   }
   const carried: Promise<void>[] = [];
   for (const key of keys) {
-    if (memory.has(key)) continue;
+    if (memory.has(key) || onDisk.has(key)) continue;
     const s = local(TABS + key) ?? legacy[key];
     if (!valid(s)) continue;
     adopt(key, s);
@@ -100,6 +103,8 @@ export async function hydrate() {
     const key = k.slice(VIEWS.length);
     for (const [id, v] of Object.entries((local(k) ?? {}) as Record<string, { anchor: number; head: number; top: number }>)) views.set(txKey(key, id), v);
   }
+  // What is on disk now: a later save of the same state (a reload's pagehide) is not sent again.
+  for (const e of loaded.entries) if (memory.has(e.key)) sent.set(e.key, saving(e.key, memory.get(e.key)!));
 }
 
 /** The text last handed to the backend per entry (what is on disk once its save resolves), and each entry's saves in order. */
@@ -107,8 +112,11 @@ const sent = new Map<string, string>();
 const chains = new Map<string, Promise<void>>();
 let failing = false;
 
+/** An entry as it is saved: its pages with where their carets were. */
+const saving = (key: string, s: Saved) => JSON.stringify({ ...s, tabs: s.tabs.map((t) => ({ ...t, ...views.get(txKey(key, t.id)) })) });
+
 function write(key: string, s: Saved): Promise<void> {
-  const json = JSON.stringify({ ...s, tabs: s.tabs.map((t) => ({ ...t, ...views.get(txKey(key, t.id)) })) });
+  const json = saving(key, s);
   if (sent.get(key) === json) return chains.get(key) ?? Promise.resolve();
   sent.set(key, json);
   const next = (chains.get(key) ?? Promise.resolve()).then(() =>
@@ -120,7 +128,7 @@ function write(key: string, s: Saved): Promise<void> {
       (e) => {
         // Not on disk: the next change (or this one again) is sent anew.
         if (sent.get(key) === json) sent.delete(key);
-        if (!failing) say(`Your queries could not be saved: ${isDbError(e) ? e.message : String(e)}. They stay open here; Loupe tries again with the next change.`);
+        if (!failing) say(`Your queries could not be saved (${isDbError(e) ? e.message : String(e)}). They stay open here; Loupe tries again with the next change.`);
         failing = true;
       },
     ),
