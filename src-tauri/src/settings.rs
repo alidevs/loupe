@@ -32,6 +32,13 @@ pub struct ConnConfig {
     pub allow_write: bool,
 }
 
+pub(crate) const SSL_MODES: [&str; 5] = ["disable", "prefer", "require", "verify-ca", "verify-full"];
+
+/// A mode the connection options cannot map is an error: guessing one would silently pick a weaker TLS than the user chose.
+pub fn unknown_ssl(mode: &str) -> DbError {
+    DbError::input(format!("Unknown TLS mode \"{mode}\". Use one of: {}.", SSL_MODES.join(", ")))
+}
+
 impl ConnConfig {
     pub fn validate(&self) -> Res<()> {
         if self.engine != "postgres" && self.engine != "mysql" {
@@ -40,8 +47,8 @@ impl ConnConfig {
         if self.host.trim().is_empty() || self.user.trim().is_empty() || self.port == 0 {
             return Err(DbError::input("Host, port and user are required."));
         }
-        if !["disable", "prefer", "require", "verify-ca", "verify-full"].contains(&self.ssl.as_str()) {
-            return Err(DbError::input(format!("Unknown SSL mode {}", self.ssl)));
+        if !SSL_MODES.contains(&self.ssl.as_str()) {
+            return Err(unknown_ssl(&self.ssl));
         }
         if !self.environment.as_deref().is_none_or(|e| ENVIRONMENTS.contains(&e)) {
             return Err(DbError::input("Environment must be production, staging or local."));

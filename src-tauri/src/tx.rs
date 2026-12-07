@@ -640,7 +640,7 @@ impl Txs {
         let setup = async {
             Ok::<_, DbError>(match cfg.engine.as_str() {
                 "postgres" => {
-                    let mut c = PgConnection::connect_with(&db::pg_options(cfg, &sess.database, password)).await?;
+                    let mut c = PgConnection::connect_with(&db::pg_options(cfg, &sess.database, password)?).await?;
                     // If Loupe itself stops answering, the server ends the transaction a minute after Loupe would have.
                     let begin = format!("BEGIN READ WRITE; SET LOCAL idle_in_transaction_session_timeout = {}; select pg_backend_pid(), current_setting('transaction_isolation')", idle_ms + 60_000);
                     let row = c.fetch_all(begin.as_str()).await?.into_iter().next().ok_or_else(|| DbError::new("db", "The server did not say which session the transaction runs on."))?;
@@ -648,7 +648,7 @@ impl Txs {
                     (Conn::Pg(c), pid as i64, iso)
                 }
                 _ => {
-                    let mut c = MySqlConnection::connect_with(&db::my_options(cfg, &sess.database, password)).await?;
+                    let mut c = MySqlConnection::connect_with(&db::my_options(cfg, &sess.database, password)?).await?;
                     let row = c.fetch_all("select connection_id(), cast(@@transaction_isolation as char), cast(@@collation_database as char)").await?.into_iter().next().ok_or_else(|| DbError::new("db", "The server did not say which session the transaction runs on."))?;
                     let (pid, iso, coll): (u64, String, Option<String>) = (row.try_get(0)?, row.try_get(1)?, row.try_get(2)?);
                     // sqlx connects with utf8mb4_unicode_ci. A user variable (SET @u = '…') takes the connection's
@@ -1301,7 +1301,7 @@ mod live {
     #[ignore]
     async fn mysql_refuses_what_rollback_cannot_undo() {
         let cfg = ConnConfig { id: "t-tx".into(), name: "t-tx".into(), engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, database: "storefront".into(), user: "loupe".into(), ssl: "prefer".into(), ..Default::default() };
-        let mut c = MySqlConnection::connect_with(&crate::db::my_options(&cfg, "storefront", "loupe-dev")).await.unwrap();
+        let mut c = MySqlConnection::connect_with(&crate::db::my_options(&cfg, "storefront", "loupe-dev").unwrap()).await.unwrap();
         for (sql, write) in [
             ("update tx_lab set balance = balance where id = 1", true),
             ("UPDATE `storefront`.`tx_lab` AS a SET a.status = 'x' WHERE a.id IN (SELECT id FROM tx_myisam)", true),
@@ -1351,7 +1351,7 @@ mod live {
 
         crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
         let root_cfg = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         for s in [
             "drop database if exists vars_lab",
             "create database vars_lab",
@@ -1372,7 +1372,7 @@ mod live {
             async move { txs.exec(&h, &reg, &tx, sql, sql, 10_000, 1000, None).await.map(|(e, _, _, k, _)| (e, k)) }
         };
         let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
-        let mut root2 = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut root2 = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         let count = |c: &'static str| format!("select cast(count(*) as signed) from vars_lab.Containers where UserId = '{c}'");
         async fn scalar(c: &mut MySqlConnection, sql: &str) -> i64 {
             sqlx::query_scalar(sql).fetch_one(c).await.unwrap()
@@ -1467,7 +1467,7 @@ mod live {
 
         crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
         let cfg = |db: &str| ConnConfig { id: format!("t-{db}"), name: db.into(), engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, database: db.into(), user: "root".into(), ssl: "prefer".into(), environment: Some("local".into()), ..Default::default() };
-        let mut root = MySqlConnection::connect_with(&db::my_options(&cfg("mysql"), "mysql", "root-dev")).await.unwrap();
+        let mut root = MySqlConnection::connect_with(&db::my_options(&cfg("mysql"), "mysql", "root-dev").unwrap()).await.unwrap();
         let app = tauri::test::mock_app();
         let (h, txs, reg) = (app.handle().clone(), Txs::default(), Registry::default());
         for (i, (charset, coll)) in [("utf8mb4", "utf8mb4_0900_ai_ci"), ("utf8mb4", "utf8mb4_unicode_ci"), ("utf8mb4", "utf8mb4_general_ci"), ("utf8mb4", "utf8mb4_bin"), ("utf8mb4", "utf8mb4_0900_bin"), ("utf8mb4", "utf8mb4_0900_as_cs"), ("latin1", "latin1_swedish_ci")].into_iter().enumerate() {
@@ -1513,7 +1513,7 @@ mod live {
 
         crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
         let cfg = |db: &str| ConnConfig { id: format!("t-{db}"), name: db.into(), engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, database: db.into(), user: "root".into(), ssl: "prefer".into(), environment: Some("local".into()), ..Default::default() };
-        let mut root = MySqlConnection::connect_with(&db::my_options(&cfg("mysql"), "mysql", "root-dev")).await.unwrap();
+        let mut root = MySqlConnection::connect_with(&db::my_options(&cfg("mysql"), "mysql", "root-dev").unwrap()).await.unwrap();
         for s in [
             "drop database if exists coll_mix",
             "create database coll_mix character set utf8mb4 collate utf8mb4_0900_ai_ci",
@@ -1898,7 +1898,7 @@ mod live {
 
         crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
         let root_cfg = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         for s in [
             "drop database if exists impact_other",
             "drop database if exists impact_lab",
@@ -1934,7 +1934,7 @@ mod live {
         }
         let admin = &root_cfg;
         let count = move |sql: &'static str| async move {
-            let mut c = MySqlConnection::connect_with(&db::my_options(admin, "mysql", "root-dev")).await.unwrap();
+            let mut c = MySqlConnection::connect_with(&db::my_options(admin, "mysql", "root-dev").unwrap()).await.unwrap();
             sqlx::query_scalar::<_, i64>(sql).fetch_one(&mut c).await.unwrap()
         };
         let fixture = || async { (count("select cast(count(*) as signed) from impact_lab.child_cascade").await, count("select cast(count(*) as signed) from impact_lab.parent").await, count("select cast(count(*) as signed) from impact_lab.plain").await) };
@@ -2028,7 +2028,7 @@ mod live {
 
         crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
         let root_cfg = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         for s in [
             "drop database if exists wrap_lms",
             "drop database if exists wrap_ops",
@@ -2063,7 +2063,7 @@ mod live {
         let sess = Arc::new(db::open(&cfg, "wrap_ops", "wrap-rw", 1).await.unwrap());
         let app = tauri::test::mock_app();
         let (h, txs, reg) = (app.handle().clone(), Txs::default(), Registry::default());
-        let mut root2 = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut root2 = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         let mut state = async || -> (i64, i64) {
             let active: i64 = sqlx::query_scalar("select cast(IsActive as signed) from wrap_lms.registers where Id = 'r1'").fetch_one(&mut root2).await.unwrap();
             let kept: i64 = sqlx::query_scalar("select cast(count(*) as signed) from wrap_ops.publishes").fetch_one(&mut root2).await.unwrap();
@@ -2201,7 +2201,7 @@ mod live {
 
         crate::history::init(std::env::temp_dir().join(format!("loupe-live-{}", std::process::id())));
         let root_cfg = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut root = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         for s in [
             "drop database if exists smart_a",
             "drop database if exists smart_b",
@@ -2240,7 +2240,7 @@ mod live {
         let sess = Arc::new(db::open(&cfg, "smart_a", "smart-rw", 1).await.unwrap());
         let app = tauri::test::mock_app();
         let (h, txs, reg) = (app.handle().clone(), Txs::default(), Registry::default());
-        let mut obs = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev")).await.unwrap();
+        let mut obs = MySqlConnection::connect_with(&db::my_options(&root_cfg, "mysql", "root-dev").unwrap()).await.unwrap();
         async fn scalar(c: &mut MySqlConnection, sql: &str) -> i64 {
             sqlx::query_scalar(sql).fetch_one(c).await.unwrap()
         }
@@ -2279,7 +2279,7 @@ mod live {
         assert_eq!(txs.exec(&h, &reg, &t, "USE smart_nowhere", "u", 10_000, 100, None).await.unwrap_err().kind, "db");
         assert_eq!(scalar(&mut obs, "select count(*) from smart_b.audit where note = 'gone'").await, 0);
         // Refusals, each saying what kind it is.
-        let mut c = MySqlConnection::connect_with(&db::my_options(&cfg, "smart_a", "smart-rw")).await.unwrap();
+        let mut c = MySqlConnection::connect_with(&db::my_options(&cfg, "smart_a", "smart-rw").unwrap()).await.unwrap();
         for (sql, db, why) in [
             ("update orders set status = 'x'", Some("smart_b"), "The table smart_b.orders does not exist, or this account has no privileges on it"),
             ("update smart_c.orders set status = 'x'", Some("smart_a"), "The database smart_c does not exist, or this account has no privileges in it"),
@@ -2289,14 +2289,14 @@ mod live {
             assert!(e.kind == "input" && e.message.contains(why), "{sql}: {}", e.message);
         }
         let nt = ConnConfig { user: "smart_nt".into(), ..cfg.clone() };
-        let mut c = MySqlConnection::connect_with(&db::my_options(&nt, "smart_a", "smart-nt")).await.unwrap();
+        let mut c = MySqlConnection::connect_with(&db::my_options(&nt, "smart_a", "smart-nt").unwrap()).await.unwrap();
         let e = super::my_guard(&mut c, "update orders set status = 'x' where id = 1", true, Some("smart_a")).await.unwrap_err();
         assert!(e.message.contains("Cannot check smart_a.orders for triggers") && e.message.contains("does not have"), "{}", e.message);
         // A role that holds the TRIGGER privilege counts (MySQL 8 roles).
         for s in ["drop role if exists smart_trig", "create role smart_trig", "grant trigger on smart_a.* to smart_trig", "grant smart_trig to smart_nt", "set default role smart_trig to smart_nt"] {
             root.execute(s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
         }
-        let mut c = MySqlConnection::connect_with(&db::my_options(&nt, "smart_a", "smart-nt")).await.unwrap();
+        let mut c = MySqlConnection::connect_with(&db::my_options(&nt, "smart_a", "smart-nt").unwrap()).await.unwrap();
         super::my_guard(&mut c, "update orders set status = 'x' where id = 1", true, Some("smart_a")).await.unwrap();
 
         assert!(!txs.any());

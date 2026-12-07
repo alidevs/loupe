@@ -204,7 +204,7 @@ pub async fn write(cfg: &ConnConfig, sess: &Session, password: &str, reg: &Regis
     let guard = Duration::from_millis(timeout_ms + 10_000);
     match cfg.engine.as_str() {
         "postgres" => {
-            let mut c = PgConnection::connect_with(&db::pg_options(cfg, &sess.database, password)).await?;
+            let mut c = PgConnection::connect_with(&db::pg_options(cfg, &sess.database, password)?).await?;
             c.execute("BEGIN READ WRITE").await?;
             c.execute(format!("SET LOCAL statement_timeout = {timeout_ms}").as_str()).await?;
             let pid: i32 = sqlx::query_scalar("select pg_backend_pid()").fetch_one(&mut c).await?;
@@ -246,7 +246,7 @@ pub async fn write(cfg: &ConnConfig, sess: &Session, password: &str, reg: &Regis
             out.map_err(|e| shift(e, &p.spans))
         }
         _ => {
-            let mut c = MySqlConnection::connect_with(&db::my_options(cfg, &sess.database, password)).await?;
+            let mut c = MySqlConnection::connect_with(&db::my_options(cfg, &sess.database, password)?).await?;
             let pid: u64 = sqlx::query_scalar("select connection_id()").fetch_one(&mut c).await?;
             let reason = reg.add(rid, sess.control.clone(), pid as i64, timeout_ms);
             // Set once a schema change is on its way to the server: from then on only the server's own error answer

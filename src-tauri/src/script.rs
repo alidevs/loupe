@@ -607,7 +607,7 @@ async fn connect(cfg: &ConnConfig, database: &str, password: &str) -> Res<(Conn,
     Ok(match cfg.engine.as_str() {
         "postgres" => {
             // Loupe's connections start read-only (db::pg_options); this one writes, as the script says.
-            let mut c = PgConnection::connect_with(&db::pg_options(cfg, database, password)).await?;
+            let mut c = PgConnection::connect_with(&db::pg_options(cfg, database, password)?).await?;
             let setup = format!("SET default_transaction_read_only = off; SET lock_timeout = '{LOCK_WAIT_S}s'; SET idle_in_transaction_session_timeout = '{IDLE_S}s'; select pg_backend_pid()");
             let row = c.fetch_all(setup.as_str()).await?.pop().ok_or_else(|| DbError::new("db", "The server did not say which session the script runs on."))?;
             let pid: i32 = row.try_get(0)?;
@@ -616,7 +616,7 @@ async fn connect(cfg: &ConnConfig, database: &str, password: &str) -> Res<(Conn,
         _ => {
             // As the mysql client connects: the server's own sql_mode and time zone (Loupe's pooled connections add
             // PIPES_AS_CONCAT and use UTC), and utf8mb4 with the server's default collation for it.
-            let o = db::my_options(cfg, database, password).pipes_as_concat(false).no_engine_substitution(false).timezone(None);
+            let o = db::my_options(cfg, database, password)?.pipes_as_concat(false).no_engine_substitution(false).timezone(None);
             let mut c = MySqlConnection::connect_with(&o).await?;
             c.execute(format!("SET NAMES utf8mb4; SET SESSION lock_wait_timeout = {LOCK_WAIT_S}, SESSION wait_timeout = {IDLE_S}").as_str()).await?;
             let pid: u64 = sqlx::query_scalar("select connection_id()").fetch_one(&mut c).await?;
@@ -761,8 +761,8 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
     // Stoppable from the start: a Cancel while the connection opens is kept, and nothing runs. Stops and the watch go
     // over a second connection of the run's own (opened only when first needed).
     let killer = match engine {
-        "postgres" => Pool::Pg(sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_lazy_with(db::pg_options(cfg, &sess.database, password))),
-        _ => Pool::My(sqlx::mysql::MySqlPoolOptions::new().max_connections(1).connect_lazy_with(db::my_options(cfg, &sess.database, password))),
+        "postgres" => Pool::Pg(sqlx::postgres::PgPoolOptions::new().max_connections(1).connect_lazy_with(db::pg_options(cfg, &sess.database, password)?)),
+        _ => Pool::My(sqlx::mysql::MySqlPoolOptions::new().max_connections(1).connect_lazy_with(db::my_options(cfg, &sess.database, password)?)),
     };
     let reason = reg.add(rid, killer.clone(), 0, 24 * 3_600_000);
     let mut ended_open = None;
@@ -1452,7 +1452,7 @@ mod live {
             }
         } else {
             let root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: MY_ROOT.0, user: MY_ROOT.1.into(), ssl: "prefer".into(), ..Default::default() };
-            let mut c = MySqlConnection::connect_with(&db::my_options(&root, database, MY_ROOT.2)).await.unwrap();
+            let mut c = MySqlConnection::connect_with(&db::my_options(&root, database, MY_ROOT.2).unwrap()).await.unwrap();
             for s in sqls {
                 c.execute(*s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
             }
@@ -1818,7 +1818,7 @@ mod live {
                 Conn::Pg(c)
             } else {
                 let root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: MY_ROOT.0, user: MY_ROOT.1.into(), ssl: "prefer".into(), ..Default::default() };
-                let mut c = MySqlConnection::connect_with(&db::my_options(&root, "script_lab", MY_ROOT.2)).await.unwrap();
+                let mut c = MySqlConnection::connect_with(&db::my_options(&root, "script_lab", MY_ROOT.2).unwrap()).await.unwrap();
                 c.execute("begin").await.unwrap();
                 c.execute("select * from a where id = 1 for update").await.unwrap();
                 Conn::My(c)

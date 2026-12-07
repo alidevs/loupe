@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { api, isDbError, requestId, type ConnConfig, type DbError, type Discovered, type Engine, type Environment, type ImportCandidate, type ImportOutcome, type ImportPreview, type SslMode } from "../data/api";
 import { connSig, needsReconnect, useLive, type SessionState } from "../data/live";
 import { connectTab, openConnectionTab } from "../data/tabs";
+import { defaultSsl, isLoopback } from "../lib/loopback";
 import { useLoc, useStore } from "../store";
 import { ENV_LABEL, EnvBadge } from "../ui/Env";
 import { Popover, usePop } from "../ui/Popover";
@@ -16,11 +17,10 @@ const SSL: { mode: SslMode; note: string }[] = [
   { mode: "disable", note: "No encryption." },
   { mode: "prefer", note: "Encrypt when the server supports it." },
   { mode: "require", note: "Always encrypt; the certificate is not checked." },
-  { mode: "verify-ca", note: "Encrypt and check the certificate against the CA file." },
-  { mode: "verify-full", note: "Also check that the certificate matches the host name." },
+  { mode: "verify-ca", note: "Encrypt and check the certificate against the CA file, or the system's trusted roots when none is given." },
+  { mode: "verify-full", note: "Also check that the certificate matches the host name. The server's CA must be trusted: a public one is, a private one needs its CA file." },
 ];
 const ENVS: Environment[] = ["production", "staging", "local"];
-const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i;
 
 const Mark = ({ engine }: { engine: Engine }) => <span className={`engine ${engine}`}>{engine === "postgres" ? "PG" : "My"}</span>;
 
@@ -180,7 +180,7 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
   const [database, setDatabase] = useState(initial?.database ?? "");
   const [user, setUser] = useState(initial?.user ?? "");
   const [password, setPassword] = useState("");
-  const [ssl, setSsl] = useState<SslMode>(initial?.ssl ?? "prefer");
+  const [pickedSsl, setPickedSsl] = useState<SslMode | null>(null);
   const [ca, setCa] = useState(initial?.sslRootCert ?? "");
   const [chosen, setChosen] = useState<Environment | null>(initial?.environment ?? null);
   const [allowWrite, setAllowWrite] = useState(initial?.allowWrite ?? false);
@@ -194,7 +194,9 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
   const tabs = useStore((s) => s.tabs.filter((t) => t.id === id).length);
 
   // A new connection has no default environment, except a server on this Mac, which is local until the user says otherwise.
-  const environment = chosen ?? (!initial && LOOPBACK.test(host.trim()) ? "local" : null);
+  const environment = chosen ?? (!initial && isLoopback(host.trim()) ? "local" : null);
+  // The TLS mode follows the host until the user picks one; a saved connection keeps its own.
+  const ssl = pickedSsl ?? initial?.ssl ?? defaultSsl(host.trim());
   const verifies = ssl === "verify-ca" || ssl === "verify-full";
   const reachable = host.trim() !== "" && user.trim() !== "" && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
   const valid = reachable && (exists || environment !== null);
@@ -398,7 +400,7 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
             <div className={verifies ? "cs-two" : ""}>
               <Labeled label="TLS mode" note={SSL.find((s) => s.mode === ssl)!.note}>
                 <div className="field">
-                  <select value={ssl} onChange={(e) => setSsl(e.target.value as SslMode)}>
+                  <select value={ssl} onChange={(e) => setPickedSsl(e.target.value as SslMode)}>
                     {SSL.map((s) => (
                       <option key={s.mode} value={s.mode}>
                         {s.mode}

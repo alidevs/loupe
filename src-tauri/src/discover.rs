@@ -92,7 +92,7 @@ async fn pg(cfg: &ConnConfig, pw: &str) -> Res<Discovered> {
     let tried = pg_candidates(&cfg.database);
     let mut last: Option<DbError> = None;
     for db in &tried {
-        let mut c = match PgConnection::connect_with(&pg_options(cfg, db, pw)).await {
+        let mut c = match PgConnection::connect_with(&pg_options(cfg, db, pw)?).await {
             Ok(c) => c,
             Err(e) => {
                 let e = DbError::from(e);
@@ -124,7 +124,7 @@ async fn pg(cfg: &ConnConfig, pw: &str) -> Res<Discovered> {
 
 async fn my(cfg: &ConnConfig, pw: &str) -> Res<Discovered> {
     // No default database: the account may lack access to the one in the form, and listing does not need one.
-    let mut c = MySqlConnection::connect_with(&my_options(cfg, "", pw)).await?;
+    let mut c = MySqlConnection::connect_with(&my_options(cfg, "", pw)?).await?;
     c.execute("SET SESSION TRANSACTION READ ONLY").await?;
     let version: String = sqlx::query_scalar(MY_VERSION).fetch_one(&mut c).await?;
     let names: Vec<String> = sqlx::query_scalar(MY_LIST).fetch_all(&mut c).await?;

@@ -1434,7 +1434,7 @@ mod live {
                 }
             } else {
                 let root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-                let mut c = sqlx::MySqlConnection::connect_with(&db::my_options(&root, db, "root-dev")).await.unwrap();
+                let mut c = sqlx::MySqlConnection::connect_with(&db::my_options(&root, db, "root-dev").unwrap()).await.unwrap();
                 for s in sqls {
                     c.execute(s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
                 }
@@ -1593,7 +1593,7 @@ mod live {
             let mut holder = {
                 use sqlx::{Connection, Executor};
                 let root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-                let mut c = sqlx::MySqlConnection::connect_with(&db::my_options(&root, "silent_lab", "root-dev")).await.unwrap();
+                let mut c = sqlx::MySqlConnection::connect_with(&db::my_options(&root, "silent_lab", "root-dev").unwrap()).await.unwrap();
                 c.execute("begin").await.unwrap();
                 c.execute("select count(*) from t").await.unwrap();
                 c
@@ -1765,7 +1765,7 @@ mod live {
                 }
             } else {
                 let root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-                let mut c = sqlx::MySqlConnection::connect_with(&db::my_options(&root, db, "root-dev")).await.unwrap();
+                let mut c = sqlx::MySqlConnection::connect_with(&db::my_options(&root, db, "root-dev").unwrap()).await.unwrap();
                 for s in sqls {
                     c.execute(s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
                 }
@@ -2109,7 +2109,7 @@ mod live {
         let reg = Registry::default();
         let file = std::env::temp_dir().join("loupe-state-lab.csv");
         let my_root = ConnConfig { id: "t-state-lab-my".into(), name: "lab".into(), engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), database: "state_lab".into(), ssl: "prefer".into(), environment: Some("local".into()), ..Default::default() };
-        let mut root = sqlx::MySqlConnection::connect_with(&db::my_options(&my_root, "mysql", "root-dev")).await.unwrap();
+        let mut root = sqlx::MySqlConnection::connect_with(&db::my_options(&my_root, "mysql", "root-dev").unwrap()).await.unwrap();
         for s in [
             "drop database if exists state_lab",
             "create database state_lab",
@@ -2132,7 +2132,7 @@ mod live {
         let id = || one(my, "select connection_id()");
         let first = id().await;
         assert_eq!(id().await, first, "a read that leaves nothing keeps its connection");
-        let held = || async { sqlx::query_scalar::<_, Option<i64>>("select is_used_lock('state_lab_x')").fetch_one(&mut sqlx::MySqlConnection::connect_with(&db::my_options(&my_root, "mysql", "root-dev")).await.unwrap()).await.unwrap() };
+        let held = || async { sqlx::query_scalar::<_, Option<i64>>("select is_used_lock('state_lab_x')").fetch_one(&mut sqlx::MySqlConnection::connect_with(&db::my_options(&my_root, "mysql", "root-dev").unwrap()).await.unwrap()).await.unwrap() };
         let mut last = first;
         for (sql, what) in [("select * from v", "a lock taken through a view"), ("select lk()", "a lock"), ("select tz()", "time_zone"), ("select lim()", "sql_select_limit"), ("select iso()", "transaction_isolation")] {
             assert_eq!(q(my, sql).await.unwrap().rows.len(), 1, "{sql}: its result is still returned");
@@ -2248,7 +2248,7 @@ mod live {
         // Agents' parameterized writes, numbers and strings in the same spots one after another.
         history_on();
         let my_root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
-        let mut root = sqlx::MySqlConnection::connect_with(&db::my_options(&my_root, "mysql", "root-dev")).await.unwrap();
+        let mut root = sqlx::MySqlConnection::connect_with(&db::my_options(&my_root, "mysql", "root-dev").unwrap()).await.unwrap();
         for s in ["drop database if exists bind_lab", "create database bind_lab", "create table bind_lab.t (id int primary key, code varchar(20) not null, n decimal(10,2)) engine=InnoDB", "insert into bind_lab.t values (1, 'a', 1), (2, '5', 2), (3, 'c', 3)", "drop user if exists bind_rw", "create user bind_rw identified by 'bind-rw'", "grant select, insert, update, delete, trigger on bind_lab.* to bind_rw"] {
             root.execute(s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
         }

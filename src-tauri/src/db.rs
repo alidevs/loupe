@@ -3,7 +3,7 @@ use crate::error::{DbError, Res};
 use crate::history;
 use crate::introspect::Catalog;
 use crate::lex;
-use crate::settings::ConnConfig;
+use crate::settings::{unknown_ssl, ConnConfig};
 use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -110,7 +110,7 @@ pub struct Exec {
 
 /* Connecting ---------------------------------------------------------------- */
 
-pub(crate) fn pg_options(cfg: &ConnConfig, database: &str, password: &str) -> PgConnectOptions {
+pub(crate) fn pg_options(cfg: &ConnConfig, database: &str, password: &str) -> Res<PgConnectOptions> {
     let mut o = PgConnectOptions::new()
         .host(&cfg.host)
         .port(cfg.port)
@@ -123,18 +123,19 @@ pub(crate) fn pg_options(cfg: &ConnConfig, database: &str, password: &str) -> Pg
         .options([("default_transaction_read_only", "on"), ("DateStyle", "ISO"), ("IntervalStyle", "postgres"), ("standard_conforming_strings", "on"), ("extra_float_digits", "3")])
         .ssl_mode(match cfg.ssl.as_str() {
             "disable" => PgSslMode::Disable,
+            "prefer" => PgSslMode::Prefer,
             "require" => PgSslMode::Require,
             "verify-ca" => PgSslMode::VerifyCa,
             "verify-full" => PgSslMode::VerifyFull,
-            _ => PgSslMode::Prefer,
+            other => return Err(unknown_ssl(other)),
         });
     if let Some(ca) = cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
         o = o.ssl_root_cert(ca);
     }
-    o
+    Ok(o)
 }
 
-pub(crate) fn my_options(cfg: &ConnConfig, database: &str, password: &str) -> MySqlConnectOptions {
+pub(crate) fn my_options(cfg: &ConnConfig, database: &str, password: &str) -> Res<MySqlConnectOptions> {
     let mut o = MySqlConnectOptions::new()
         .host(&cfg.host)
         .port(cfg.port)
@@ -143,10 +144,11 @@ pub(crate) fn my_options(cfg: &ConnConfig, database: &str, password: &str) -> My
         .charset("utf8mb4")
         .ssl_mode(match cfg.ssl.as_str() {
             "disable" => MySqlSslMode::Disabled,
+            "prefer" => MySqlSslMode::Preferred,
             "require" => MySqlSslMode::Required,
             "verify-ca" => MySqlSslMode::VerifyCa,
             "verify-full" => MySqlSslMode::VerifyIdentity,
-            _ => MySqlSslMode::Preferred,
+            other => return Err(unknown_ssl(other)),
         });
     if !database.is_empty() {
         o = o.database(database);
@@ -154,7 +156,7 @@ pub(crate) fn my_options(cfg: &ConnConfig, database: &str, password: &str) -> My
     if let Some(ca) = cfg.ssl_root_cert.as_deref().filter(|s| !s.is_empty()) {
         o = o.ssl_ca(ca);
     }
-    o
+    Ok(o)
 }
 
 /// sqlx's pool retries a connect that fails on the network (refused, unreachable) until its acquire timeout, then
@@ -479,7 +481,7 @@ pub async fn open_as(cfg: &ConnConfig, database: &str, password: &str, max: u32,
     let meta = ConnMeta { id: cfg.id.clone(), name: cfg.name.clone(), environment: cfg.environment.clone(), engine: if cfg.engine == "postgres" { "postgres" } else { "mysql" }, agent };
     let link = Arc::new(Link::default());
     if cfg.engine == "postgres" {
-        let o = pg_options(cfg, database, password);
+        let o = pg_options(cfg, database, password)?;
         reach(&o).await?;
         let pool = match pool_options::<Postgres>(max, &link).connect_with(o.clone()).await {
             Ok(p) => p,
@@ -496,7 +498,7 @@ pub async fn open_as(cfg: &ConnConfig, database: &str, password: &str, max: u32,
         sess.server_version = clean_version(&version);
         Ok(sess)
     } else {
-        let o = my_options(cfg, database, password);
+        let o = my_options(cfg, database, password)?;
         reach(&o).await?;
         let pool = match pool_options::<MySql>(max, &link)
             .after_connect(|conn, _| {
@@ -529,7 +531,7 @@ pub async fn open_as(cfg: &ConnConfig, database: &str, password: &str, max: u32,
                 pool.close().await;
                 return Err(e.into());
             }
-            pool.set_connect_options(my_options(cfg, &db, password));
+            pool.set_connect_options(my_options(cfg, &db, password)?);
         }
         register(&pool, &link);
         release(&pool, c);
@@ -2314,8 +2316,26 @@ pub fn command_of(sql: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{commit, Committed};
+    use super::{commit, my_options, pg_options, Committed};
+    use crate::settings::{ConnConfig, SSL_MODES};
     use std::future::ready;
+
+    #[test]
+    fn an_unknown_tls_mode_is_an_error_not_a_weaker_default() {
+        let cfg = ConnConfig { host: "db.example.com".into(), ssl: "verfy-full".into(), ..Default::default() };
+        let pg = pg_options(&cfg, "", "").unwrap_err();
+        let my = my_options(&cfg, "", "").unwrap_err();
+        assert!(pg.message.contains("verify-full") && pg.message.contains("verfy-full"), "{}", pg.message);
+        assert_eq!(pg.message, my.message);
+    }
+
+    #[test]
+    fn every_listed_tls_mode_builds_connection_options() {
+        for ssl in SSL_MODES {
+            let cfg = ConnConfig { host: "db.example.com".into(), ssl: ssl.into(), ..Default::default() };
+            assert!(pg_options(&cfg, "", "").is_ok() && my_options(&cfg, "", "").is_ok(), "{ssl}");
+        }
+    }
 
     /// Only the server's own error says a COMMIT rolled back; a broken connection or a garbled answer says nothing.
     #[tokio::test]
