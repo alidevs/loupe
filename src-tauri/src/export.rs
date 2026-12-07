@@ -7,7 +7,7 @@ use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Column, Decode, Executor, MySql, Postgres, Row, Statement, TypeInfo, ValueRef};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
@@ -719,6 +719,28 @@ pub async fn export(sess: &Session, reg: &Registry, source: &Source, format: For
 
 /* Commands -------------------------------------------------------------------- */
 
+/// The paths the user picked in the save dialog and the window has not written to yet. The window is a web page, so a
+/// path it sends is not trusted: export_result and save_text write only to a path the dialog handed out, once. Kept as
+/// the exact string the window received, so a path that is not valid UTF-8 cannot match a different file. The permission
+/// is spent when the write starts, so a failed or cancelled export needs a new pick.
+#[derive(Default)]
+pub struct SavePaths(Mutex<HashSet<String>>);
+
+impl SavePaths {
+    fn allow(&self, path: String) {
+        self.0.lock().unwrap().insert(path);
+    }
+
+    /// Spends the permission for `path`, or refuses a path the save dialog never returned.
+    fn take(&self, path: &str) -> Res<()> {
+        if self.0.lock().unwrap().remove(path) {
+            Ok(())
+        } else {
+            Err(DbError::input("Choose where to save the file first. Loupe writes only to a location picked in the save dialog."))
+        }
+    }
+}
+
 /// `name` in `dir`, or `stem-2.ext`, `stem-3.ext`… when a file of that name is already there.
 fn free_name(dir: &Path, name: &str) -> String {
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
@@ -727,7 +749,7 @@ fn free_name(dir: &Path, name: &str) -> String {
 
 /// The native save dialog, opening in Downloads with the format's extension and a name no file there has yet; None when cancelled.
 #[tauri::command]
-pub async fn pick_save_path(app: tauri::AppHandle, suggested_name: String, format: Format) -> Res<Option<String>> {
+pub async fn pick_save_path(app: tauri::AppHandle, state: State<'_, crate::App>, suggested_name: String, format: Format) -> Res<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let ext = format.ext();
     let base: String = suggested_name.trim().chars().map(|c| if matches!(c, '/' | '\\' | ':') || c.is_control() { '-' } else { c }).collect();
@@ -746,13 +768,17 @@ pub async fn pick_save_path(app: tauri::AppHandle, suggested_name: String, forma
         let _ = tx.send(f);
     });
     let picked = rx.await.map_err(|_| DbError::input("The file picker closed unexpectedly."))?;
-    Ok(picked.and_then(|f| f.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+    let Some(path) = picked.and_then(|f| f.into_path().ok()) else { return Ok(None) };
+    let shown = path.to_string_lossy().into_owned();
+    state.saves.allow(shown.clone());
+    Ok(Some(shown))
 }
 
 /// Streams a whole result to `path`; reports `export-progress` and stops on cancel(requestId) or at the time limit.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // mirrors the command's argument list in src/data/api.ts
 pub async fn export_result(app: State<'_, crate::App>, h: tauri::AppHandle, id: String, source: Source, format: Format, headers: bool, path: String, request_id: String, timeout_ms: u64, database: Option<String>) -> Res<Summary> {
+    app.saves.take(&path)?;
     let (s, _) = app.session_in(&id, database.as_deref()).await?;
     let (events, rid) = (h.clone(), request_id.clone());
     let done = export(&s, &app.running, &source, format, headers, Path::new(&path), &request_id, timeout_ms, move |rows, bytes| {
@@ -764,7 +790,8 @@ pub async fn export_result(app: State<'_, crate::App>, h: tauri::AppHandle, id: 
 
 /// Writes `text` to `path` in one piece: a temporary file beside it, then a rename.
 #[tauri::command]
-pub async fn save_text(path: String, text: String) -> Res<()> {
+pub async fn save_text(app: State<'_, crate::App>, path: String, text: String) -> Res<()> {
+    app.saves.take(&path)?;
     let write = move || {
         let path = Path::new(&path);
         let partial = partial_of(path);
@@ -827,6 +854,17 @@ pub async fn read_sql_file(path: String) -> Res<SqlFile> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_paths_are_spent_once_and_only_when_picked() {
+        let saves = SavePaths::default();
+        let picked = "/Users/me/Downloads/orders.csv";
+        assert_eq!(saves.take(picked).unwrap_err().kind, "input", "a path the dialog never returned is refused");
+        saves.allow(picked.to_string());
+        assert!(saves.take("/Users/me/.zshrc").is_err(), "another path is refused");
+        assert!(saves.take(picked).is_ok(), "the picked path is accepted");
+        assert!(saves.take(picked).is_err(), "and only once");
+    }
 
     #[test]
     fn sql_files() {

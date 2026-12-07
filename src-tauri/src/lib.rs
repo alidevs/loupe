@@ -58,6 +58,8 @@ struct App {
     txs: tx::Txs,
     /// Run Script: scripts in flight.
     scripts: script::Scripts,
+    /// Where the user said an export may be written: the save dialog's answers, spent when written.
+    saves: export::SavePaths,
     /// Loupe MCP: agents' access, sessions and activity.
     mcp: mcp::Mcp,
     /// Set once the user chose to quit with transactions open (quit_app): the quit is no longer held.
