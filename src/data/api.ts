@@ -701,6 +701,8 @@ function streamed<T extends Rows>(cmd: string, args: Record<string, unknown>): P
 }
 
 export const api = {
+  /** The Mac's region format, for dates and times in the interface. */
+  regionFormat: () => call<{ locale: string | null; force24: boolean; force12: boolean }>("region_format"),
   listConnections: () => call<ConnConfig[]>("list_connections"),
   /** password: null keeps the stored one; "" removes it. */
   saveConnection: (config: ConnConfig, password: string | null) => call<ConnConfig>("save_connection", { config, password }),
@@ -739,8 +741,8 @@ export const api = {
   txExec: (id: string, txId: string, sql: string, requestId: string, timeoutMs: number, rowLimit: number) =>
     streamed<TxResult>("tx_exec", { id, txId, sql, requestId, timeoutMs, rowLimit }),
   txCommit: (id: string, txId: string) => call<TxEnded>("tx_commit", { id, txId }),
-  /** closed: the query tab holding it was closed (worded so in the history and the toast). */
-  txRollback: (txId: string, closed = false) => call<void>("tx_rollback", { txId, closed }),
+  /** closed: the query tab holding it was closed (worded so in the history and the toast). Answers how the transaction ended (rolled back, or not committed when the server did not confirm the rollback); null when it had already ended. */
+  txRollback: (txId: string, closed = false) => call<TxEnded | null>("tx_rollback", { txId, closed }),
   /** What a script does to its transactions, read from its statements (nothing is sent), and why it can't run now if it can't. */
   scriptReview: (id: string, database: string | null | undefined, statements: [number, string][]) => call<ScriptReview>("script_review", { id, database, statements }),
   /** Run a script as written, in order, on a connection of its own, with the database's own transactions; cancel(runId) stops it. */

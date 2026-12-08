@@ -82,7 +82,7 @@ pub(crate) fn check(engine: &str, sql: &str, purpose: &str) -> Res<lex::Scan> {
         return Err(DbError::input("Dashboards only read: a query starts with SELECT, WITH, VALUES or TABLE."));
     }
     if scan.dml || scan.into {
-        return Err(DbError::input("This statement may change data (INSERT, UPDATE, DELETE, MERGE, SELECT INTO or FOR UPDATE). Dashboards only read."));
+        return Err(DbError::input("This statement may write data or take locks (INSERT, UPDATE, DELETE, MERGE, SELECT INTO, FOR UPDATE). Dashboards only read."));
     }
     // MySQL bounds a statement without LIMIT through sql_select_limit, which only SELECT obeys.
     if purpose == "options" && engine == "mysql" && !scan.limit && !matches!(scan.first.as_str(), "SELECT" | "WITH") {
@@ -277,9 +277,9 @@ fn file(dir: &Path) -> PathBuf {
 /// Every saved dashboard, as the UI wrote it. Definitions only: no results, no credentials.
 pub fn load(dir: &Path) -> Res<Vec<Value>> {
     match std::fs::read_to_string(file(dir)) {
-        Ok(s) => serde_json::from_str::<Vec<Value>>(&s).map_err(|e| DbError::input(format!("dashboards.json is not readable: {e}"))),
+        Ok(s) => serde_json::from_str::<Vec<Value>>(&s).map_err(|e| DbError::input(format!("Dashboards could not be read. dashboards.json is not valid JSON: {e}. The file was not changed."))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(DbError::input(format!("Cannot read dashboards.json: {e}"))),
+        Err(e) => Err(DbError::input(format!("Dashboards could not be read. Could not open dashboards.json: {e}. The file was not changed."))),
     }
 }
 
@@ -331,12 +331,12 @@ pub fn delete(dir: &Path, id: &str, revision: Option<u64>) -> Res<bool> {
 }
 
 fn write(dir: &Path, all: &[Value]) -> Res<()> {
-    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Cannot create {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Could not create {}: {e}.", dir.display())))?;
     let tmp = dir.join(format!("dashboards.{}.tmp", uuid::Uuid::new_v4().simple()));
     let json = serde_json::to_string_pretty(all).expect("dashboards serialize");
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file(dir))).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        DbError::input(format!("Cannot save dashboards.json: {e}"))
+        DbError::input(format!("Could not save dashboards.json: {e}."))
     })
 }
 

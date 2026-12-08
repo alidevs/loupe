@@ -8,6 +8,7 @@ import { ArrowRight, ArrowsLeftRight, CaretRight, Check, Copy, Eye, GitDiff, Lis
 import { create } from "zustand";
 import { api, isDbError, requestId, type ConnConfig, type DbError } from "../data/api";
 import { useLive } from "../data/live";
+import { clock } from "../lib/format";
 import { copy, useStore } from "../store";
 import { EnvBadge } from "../ui/Env";
 import { EngineMark } from "../shell/Titlebar";
@@ -68,7 +69,6 @@ function Rich({ s }: { s: string }) {
 }
 
 const errText = (e: unknown) => (isDbError(e) ? e.message : String(e));
-const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
 export function DriftView() {
   const page = useStore((s) => s.page) || "none";
@@ -93,12 +93,13 @@ export function DriftView() {
 
 /* Setup ---------------------------------------------------------------------------------------------------------- */
 
-function ConnPick({ label, value, onPick, configs, other }: { label: string; value: string; onPick: (id: string) => void; configs: ConnConfig[]; other: ConnConfig | undefined }) {
+function ConnPick({ label, hint, value, onPick, configs, other }: { label: string; hint: string; value: string; onPick: (id: string) => void; configs: ConnConfig[]; other: ConnConfig | undefined }) {
   const c = configs.find((x) => x.id === value);
   const status = useLive((s) => (value ? s.sessions[value]?.status : undefined));
   return (
     <div className="dr-pick">
       <span className="label">{label}</span>
+      <span className="dim">{hint}</span>
       <label className="field">
         <select value={value} onChange={(e) => onPick(e.target.value)} aria-label={label}>
           <option value="">Choose a connection…</option>
@@ -203,14 +204,14 @@ function Setup({ st, patch }: { st: PageState; patch: (p: Partial<PageState> | (
         <span className="label">Schema drift</span>
         <h2 className="dr-h">Compare two connections' schemas</h2>
         <p className="dr-note">
-          Reads both servers' catalogs, read-only, and shows what would have to change in the <b>target</b> to match the <b>source</b>. Table rows are never read and no migration is ever run.
+          Reads both servers' catalogs, read-only, and shows what would have to change in the <b>target</b> to match the <b>source</b>. Table rows are never read, and Loupe does not run any migration.
         </p>
         <div className="dr-pair">
-          <ConnPick label="Source (for example Staging)" value={st.source} onPick={(id) => pick("source", id)} configs={configs} other={dst} />
+          <ConnPick label="Source" hint="The connection to match." value={st.source} onPick={(id) => pick("source", id)} configs={configs} other={dst} />
           <button className="btn icon dr-swap" aria-label="Swap source and target" data-tip="Swap" disabled={running} onClick={() => (pick("source", st.target), pick("target", st.source))}>
             <ArrowsLeftRight size={14} />
           </button>
-          <ConnPick label="Target (for example Production)" value={st.target} onPick={(id) => pick("target", id)} configs={configs} other={src} />
+          <ConnPick label="Target" hint="The connection to change." value={st.target} onPick={(id) => pick("target", id)} configs={configs} other={src} />
         </div>
         {src && dst && (
           <div className="dr-dir">
@@ -259,10 +260,10 @@ function Setup({ st, patch }: { st: PageState; patch: (p: Partial<PageState> | (
           </div>
         )}
         {ready && !lists && !err && <p className="dim">Listing schemas…</p>}
-        {err && <p className="dr-err">{err}</p>}
+        {err && <p className="dr-err" role="alert">{err}</p>}
         {st.phase === "error" && st.error && (
           <p className="dr-err" role="alert">
-            {st.error.kind === "cancelled" ? "Comparison cancelled. Nothing was compared." : `The comparison stopped: ${st.error.message.replace(/\.?\s*$/, ".")} Nothing partial is shown.`}
+            {st.error.kind === "cancelled" ? "Comparison canceled. Nothing was compared." : `The comparison stopped: ${st.error.message.replace(/\.?\s*$/, ".")} Nothing partial is shown.`}
           </p>
         )}
         {running ? (
@@ -328,11 +329,11 @@ const KIND_LABEL: Record<Kind, string> = { schema: "Schema", table: "Table", col
 const MARK: Record<Status, string> = { added: "+", removed: "−", modified: "~", same: "=", uncertain: "?" };
 const FILTERS: [Filter, string][] = [
   ["diff", "All differences"],
-  ["added", "Added"],
-  ["removed", "Removed"],
-  ["modified", "Modified"],
+  ["added", "Only in source"],
+  ["removed", "Only in target"],
+  ["modified", "Differs"],
   ["breaking", "Potentially breaking"],
-  ["uncertain", "Uncertain"],
+  ["uncertain", "Can't tell"],
   ["all", "Everything"],
 ];
 
@@ -408,22 +409,22 @@ function Results({ st, patch }: { st: PageState; patch: (p: Partial<PageState> |
           <span>·</span>
           <span>
             {Math.max(a.finishedMs, b.finishedMs) - Math.min(a.startedMs, b.startedMs) < 60_000
-              ? `read at ${time(Math.min(a.startedMs, b.startedMs))}, both within ${Math.max(1, Math.round((Math.max(a.finishedMs, b.finishedMs) - Math.min(a.startedMs, b.startedMs)) / 1000))} s`
-              : `read ${time(a.startedMs)}–${time(a.finishedMs)} and ${time(b.startedMs)}–${time(b.finishedMs)}`}
+              ? `read at ${clock(Math.min(a.startedMs, b.startedMs))}, both within ${Math.max(1, Math.round((Math.max(a.finishedMs, b.finishedMs) - Math.min(a.startedMs, b.startedMs)) / 1000))} s`
+              : `read ${clock(a.startedMs)}–${clock(a.finishedMs)} and ${clock(b.startedMs)}–${clock(b.finishedMs)}`}
           </span>
           <span>·</span>
           <span>{cmp.pairs.map(([s, t]) => (s === t ? s : `${s} → ${t}`)).join(", ")}</span>
         </div>
         <span className="dr-fill" />
         <button className="btn outline" onClick={() => patch({ phase: "setup", result: null, sel: null })}>
-          Change…
+          Change comparison…
         </button>
       </header>
       {!cmp.complete && (
         <div className="banner" role="status">
           <WarningCircle size={14} weight="fill" />
           <span className="banner-text">
-            <b>Partial comparison.</b> Some schemas were not fully visible to this user, so objects missing on one side are shown as “Can't tell”, not as differences.
+            <b>Partial comparison.</b> This account cannot see every object in some schemas, so objects missing on one side are shown as “Can't tell”, not as differences.
           </span>
         </div>
       )}
@@ -432,7 +433,7 @@ function Results({ st, patch }: { st: PageState; patch: (p: Partial<PageState> |
           <div className="dr-search">
             <label className="field">
               <MagnifyingGlass size={12} weight="bold" />
-              <input placeholder="Find an object" value={st.q} onChange={(e) => patch({ q: e.target.value })} />
+              <input placeholder="Find an object" aria-label="Find an object" value={st.q} onChange={(e) => patch({ q: e.target.value })} />
             </label>
             <div className="dr-filters" role="radiogroup" aria-label="Show">
               {FILTERS.map(([f, label]) => (
@@ -449,7 +450,7 @@ function Results({ st, patch }: { st: PageState; patch: (p: Partial<PageState> |
             {schemas.map((s) => (
               <section key={s.id}>
                 <button className={`dr-row sch ${s.status}${st.sel === s.id ? " on" : ""}`} onClick={() => pick(s.id)} onKeyDown={(e) => rowKey(e, () => pick(s.id))}>
-                  <span className="dr-mark">{MARK[s.status]}</span>
+                  <span className="dr-mark" role="img" aria-label={statusText(s.status, cmp)}>{MARK[s.status]}</span>
                   <span className="mono">{s.name}</span>
                   {s.targetName && <span className="dim mono"> → {s.targetName}</span>}
                 </button>
@@ -468,25 +469,25 @@ function Results({ st, patch }: { st: PageState; patch: (p: Partial<PageState> |
                           <div key={i.id}>
                             <div className={`dr-row ${i.status}${st.sel === i.id ? " on" : ""}`} onClick={() => pick(i.id)} role="button" tabIndex={0} onKeyDown={(e) => rowKey(e, () => pick(i.id))}>
                               {children.length ? (
-                                <button className={`dr-car${expanded ? " open" : ""}`} aria-label={expanded ? "Collapse" : "Expand"} onClick={(e) => (e.stopPropagation(), toggle(i.id))}>
+                                <button className={`dr-car${expanded ? " open" : ""}`} aria-label={`${expanded ? "Collapse" : "Expand"} ${i.name}`} aria-expanded={expanded} onClick={(e) => (e.stopPropagation(), toggle(i.id))}>
                                   <CaretRight size={9} weight="bold" />
                                 </button>
                               ) : (
                                 <span className="dr-car" />
                               )}
-                              <span className="dr-mark">{MARK[i.status]}</span>
+                              <span className="dr-mark" role="img" aria-label={statusText(i.status, cmp)}>{MARK[i.status]}</span>
                               {i.kind === "view" ? <Eye size={12} className="ico" /> : <TableIcon size={12} className="ico" />}
                               <span className="dr-nm mono">{i.name}</span>
-                              {isBreaking.has(i.id) && <WarningCircle size={11} weight="fill" className="dr-warn" aria-label="Potentially breaking" />}
+                              {isBreaking.has(i.id) && <WarningCircle size={11} weight="fill" className="dr-warn" role="img" aria-label="Potentially breaking" />}
                               {children.length > 0 && <span className="dr-ct dim">{children.filter((c) => c.status !== "same").length || ""}</span>}
                             </div>
                             {expanded &&
                               children.map((c) => (
                                 <div key={c.id} className={`dr-row kid ${c.status}${st.sel === c.id ? " on" : ""}`} onClick={() => pick(c.id)} role="button" tabIndex={0} onKeyDown={(e) => rowKey(e, () => pick(c.id))}>
-                                  <span className="dr-mark">{MARK[c.status]}</span>
+                                  <span className="dr-mark" role="img" aria-label={statusText(c.status, cmp)}>{MARK[c.status]}</span>
                                   <span className="dr-k dim">{c.kind === "column" ? "col" : c.kind === "index" ? "idx" : "con"}</span>
                                   <span className="dr-nm mono">{c.name}</span>
-                                  {isBreaking.has(c.id) && <WarningCircle size={11} weight="fill" className="dr-warn" aria-label="Potentially breaking" />}
+                                  {isBreaking.has(c.id) && <WarningCircle size={11} weight="fill" className="dr-warn" role="img" aria-label="Potentially breaking" />}
                                 </div>
                               ))}
                           </div>
@@ -497,7 +498,7 @@ function Results({ st, patch }: { st: PageState; patch: (p: Partial<PageState> |
                 })}
               </section>
             ))}
-            {visible.size === 0 && <p className="dr-none dim">{st.filter === "diff" && !st.q ? "No differences detected in the inspected metadata." : "Nothing matches."}</p>}
+            {visible.size === 0 && <p className="dr-none dim">{st.filter === "diff" && !st.q ? "No differences detected in the inspected metadata." : "No objects match. Clear the search or choose All differences."}</p>}
           </div>
           <div className="dr-legend dim">
             <span>
@@ -524,8 +525,15 @@ function Results({ st, patch }: { st: PageState; patch: (p: Partial<PageState> |
 
 /* Overview ------------------------------------------------------------------------------------------------------- */
 
-const RISK: Record<Risk, string> = { none: "Unlikely to break anything", structural: "Known structural risk", data: "Depends on existing data", unknown: "Can't tell" };
+const RISK: Record<Risk, string> = { none: "Unlikely to break anything", structural: "Follows from the schema", data: "Depends on existing data", unknown: "Can't tell" };
 const CONF = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
+
+/** "2 only in Core Staging · 1 only in Core Production · 3 differ", for one or more kinds of object. */
+const split = (cmp: Comparison, ...kinds: Kind[]) => {
+  const xs = cmp.items.filter((i) => kinds.includes(i.kind));
+  const n = (s: Status) => xs.filter((i) => i.status === s).length;
+  return `${n("added")} only in ${cmp.source.connName} · ${n("removed")} only in ${cmp.target.connName} · ${n("modified")} differ`;
+};
 
 function Overview({ cmp, onPick }: { cmp: Comparison; onPick: (id: string) => void }) {
   const sum = useMemo(() => summarize(cmp), [cmp]);
@@ -534,11 +542,11 @@ function Overview({ cmp, onPick }: { cmp: Comparison; onPick: (id: string) => vo
   const differences = cmp.items.some((i) => i.status !== "same" && i.kind !== "schema") || cmp.items.some((i) => i.kind === "schema" && i.status !== "same");
   const cards: [string, ReactNode, string][] = [
     ["Tables", sum.tables.added + sum.tables.removed + sum.tables.modified, `${sum.tables.added} only in ${cmp.source.connName} · ${sum.tables.removed} only in ${cmp.target.connName} · ${sum.tables.modified} differ`],
-    ["Columns", sum.columns, "added, removed or changed"],
-    ["Indexes", sum.indexes, "differences"],
-    ["Constraints", sum.constraints, "keys, foreign keys, checks"],
-    ["Views", sum.views, "missing or redefined"],
-    ["Types & sequences", sum.enums + sum.sequences, "enums and sequences"],
+    ["Columns", sum.columns, split(cmp, "column")],
+    ["Indexes", sum.indexes, split(cmp, "index")],
+    ["Constraints", sum.constraints, split(cmp, "constraint")],
+    ["Views", sum.views, split(cmp, "view")],
+    ["Types & sequences", sum.enums + sum.sequences, split(cmp, "enum", "sequence")],
   ];
   return (
     <div className="dr-ov">
@@ -576,7 +584,7 @@ function Overview({ cmp, onPick }: { cmp: Comparison; onPick: (id: string) => vo
         </section>
       )}
       <p className="dr-foot dim">
-        {cmp.source.connName} was read at {time(cmp.source.startedMs)} and {cmp.target.connName} at {time(cmp.target.startedMs)}. The two reads were close in time but not simultaneous; a change made meanwhile would not show. {cmp.items.filter((i) => i.status === "same" && i.kind !== "schema").length} objects compared equal.
+        {cmp.source.connName} was read at {clock(cmp.source.startedMs)} and {cmp.target.connName} at {clock(cmp.target.startedMs)}. The two reads were close in time but not simultaneous; a change made meanwhile would not show. {cmp.items.filter((i) => i.status === "same" && i.kind !== "schema").length} objects compared equal.
       </p>
     </div>
   );
@@ -708,7 +716,7 @@ function Detail({ item, cmp, kids, onPick }: { item: Item; cmp: Comparison; kids
           <div className="dr-inside">
             {changed.map((k) => (
               <button key={k.id} className={`dr-row ${k.status}`} onClick={() => onPick(k.id)}>
-                <span className="dr-mark">{MARK[k.status]}</span>
+                <span className="dr-mark" role="img" aria-label={statusText(k.status, cmp)}>{MARK[k.status]}</span>
                 <span className="dr-k dim">{KIND_LABEL[k.kind].toLowerCase()}</span>
                 <span className="dr-nm mono">{k.name}</span>
                 <span className="dim">{statusText(k.status, cmp)}</span>
@@ -768,7 +776,7 @@ function Detail({ item, cmp, kids, onPick }: { item: Item; cmp: Comparison; kids
             Preview migration SQL
           </button>
           <span className="dim">
-            {cmp.source.connName} → {cmp.target.connName}. A preview only: it is never run automatically.
+            {cmp.source.connName} → {cmp.target.connName}. A preview only. Loupe does not run it.
           </span>
         </div>
       )}
@@ -817,7 +825,7 @@ function MigrationSheet({ item, cmp, onClose }: { item: Item; cmp: Comparison; o
         </div>
         <div className="cs-body">
           <p className="dr-mig-dir">
-            To make <b>{cmp.target.connName}</b> match <b>{cmp.source.connName}</b>. It is never run automatically: review it, test it on a copy, and run it with your usual migration tooling.
+            To make <b>{cmp.target.connName}</b> match <b>{cmp.source.connName}</b>. Loupe does not run this SQL. Review it, test it on a copy, and run it with your usual migration tooling.
           </p>
           {m.prechecks.length > 0 && (
             <section>
@@ -855,7 +863,7 @@ function MigrationSheet({ item, cmp, onClose }: { item: Item; cmp: Comparison; o
           {!m.statements.length && !m.manual.length && <p className="dim">Nothing to generate for this difference.</p>}
         </div>
         <div className="cs-foot">
-          <button className="btn outline" disabled={!m.statements.length} onClick={() => void copy(text, "SQL copied")}>
+          <button className="btn outline" disabled={!m.statements.length} onClick={() => void copy(text, "Copied SQL")}>
             <Copy size={12} /> Copy SQL
           </button>
           <span style={{ flex: 1 }} />

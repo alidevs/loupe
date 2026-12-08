@@ -93,7 +93,7 @@ fn hold_quit(h: &tauri::AppHandle) -> bool {
     true
 }
 
-/// The window answered "Roll back and continue" to quitting: quit, without asking again.
+/// The window answered "Roll Back and Quit" to quitting: quit, without asking again.
 #[tauri::command]
 fn quit_app(app: State<'_, App>, h: tauri::AppHandle) {
     app.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -128,7 +128,7 @@ impl App {
         Ok(p)
     }
     async fn session(&self, id: &str) -> Res<Arc<Session>> {
-        self.sessions.read().await.get(id).cloned().ok_or_else(|| DbError::new("connection", "Not connected. Connect again from the connection menu."))
+        self.sessions.read().await.get(id).cloned().ok_or_else(|| DbError::new("connection", "Not connected. Reconnect, then try again."))
     }
 
     /// The session a statement runs on, and whether it is another database's rather than the connection's own. A
@@ -295,11 +295,18 @@ async fn delete_connection(app: State<'_, App>, h: tauri::AppHandle, id: String)
     app.txs.rollback_all(&h, Some(&id), "disconnected").await;
     app.close_others(&id).await;
     app.swap_session(&id, None).await;
-    let all: Vec<ConnConfig> = settings::load(&app.dir())?.into_iter().filter(|c| c.id != id).collect();
+    let all = settings::load(&app.dir())?;
+    let name = all.iter().find(|c| c.id == id).map_or_else(|| "The connection".to_string(), |c| c.name.clone());
+    let all: Vec<ConnConfig> = all.into_iter().filter(|c| c.id != id).collect();
     settings::store(&app.dir(), &all)?;
     app.mcp.connection_deleted(&id).await;
     app.passwords.lock().unwrap().remove(&id);
-    settings::delete_password(&id)
+    // The connection is gone by now. A password left in the Keychain is reported as that, in the Keychain's own words;
+    // the window tells it from a failed delete by its kind ("keychain").
+    settings::delete_password(&id).map_err(|e| {
+        let cause = e.detail.clone().unwrap_or_else(|| e.message.clone());
+        DbError { message: format!("{name} was deleted, but its password could not be removed from the Keychain: {cause}"), ..e }
+    })
 }
 
 #[tauri::command]
@@ -333,7 +340,7 @@ async fn discover_databases(app: State<'_, App>, mut config: ConnConfig, passwor
     app.discovering.lock().unwrap().insert(request_id.clone(), stop.clone());
     let out = tokio::select! {
         r = tokio::time::timeout(std::time::Duration::from_secs(15), discover::discover(&config, &pw)) =>
-            r.unwrap_or_else(|_| Err(DbError::new("timeout", "The server did not answer within 15 seconds."))),
+            r.unwrap_or_else(|_| Err(DbError::new("timeout", "The server did not answer within 15 s."))),
         _ = stop.notified() => Err(DbError::new("cancelled", "Stopped.")),
     };
     app.discovering.lock().unwrap().remove(&request_id);
@@ -558,8 +565,8 @@ async fn tx_commit(app: State<'_, App>, h: tauri::AppHandle, id: String, tx_id: 
 }
 
 #[tauri::command]
-async fn tx_rollback(app: State<'_, App>, h: tauri::AppHandle, tx_id: String, closed: bool) -> Res<()> {
-    app.txs.rollback(&h, &tx_id, if closed { "closed" } else { "user" }).await.map(|_| ())
+async fn tx_rollback(app: State<'_, App>, h: tauri::AppHandle, tx_id: String, closed: bool) -> Res<Option<tx::Ended>> {
+    app.txs.rollback(&h, &tx_id, if closed { "closed" } else { "user" }).await
 }
 
 /// The plan of one statement: estimated (Explain) or measured by running it (Analyze), on any environment. See plan.rs
@@ -638,7 +645,7 @@ async fn script_review(app: State<'_, App>, id: String, database: Option<String>
 async fn script_run(app: State<'_, App>, id: String, database: Option<String>, statements: Vec<(u32, String)>, run_id: String, row_limit: usize, on_step: Channel<script::Update>) -> Res<script::Update> {
     let cfg = app.config(&id)?;
     if app.txs.open_on(&id) {
-        return Err(DbError::input("A Smart Run transaction is open on this connection. Commit or Roll Back it first: a script never runs beside it."));
+        return Err(DbError::input("A Smart Run transaction is open on this connection. Commit or roll it back before running a script."));
     }
     let (s, _) = app.session_in(&id, database.as_deref()).await?;
     let pw = app.password(&id, None)?;
@@ -776,8 +783,8 @@ async fn pick_one(app: &tauri::AppHandle, title: &str, filter: (&str, &[&str]), 
 /// the only one preview_import and import_connections read.
 #[tauri::command]
 async fn pick_import_file(app: tauri::AppHandle, state: State<'_, App>) -> Res<Option<String>> {
-    let Some(path) = pick_one(&app, "Import Tabularis connections", ("Tabularis export", &["json"]), true).await? else { return Ok(None) };
-    state.grants.picked_import(&path).map(Some).ok_or_else(|| DbError::input("That file cannot be read."))
+    let Some(path) = pick_one(&app, "Import connections", ("Tabularis export", &["json"]), true).await? else { return Ok(None) };
+    state.grants.picked_import(&path).map(Some).ok_or_else(|| DbError::input("That file could not be read."))
 }
 
 /// The CA certificate a connection verifies its server against; None when cancelled.
@@ -857,7 +864,7 @@ pub fn run() {
             app.state::<App>().mcp.start(app.handle().clone(), dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quit_app, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
+        .invoke_handler(tauri::generate_handler![quit_app, menu::region_format, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
         .build(tauri::generate_context!())
         .expect("error while building Loupe")
         .run(|h, e| {

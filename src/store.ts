@@ -51,7 +51,7 @@ export interface Tab {
 }
 
 /**
- * Inside a connection tab, workspace tabs ("pages"): a table being browsed, a query, the map, history. Same swap one level down:
+ * Inside a connection tab, pages: a table being browsed, a query, the map, history. Same swap one level down:
  * the active page's fields are the top-level ones, a background page parks them in `work`. Switching pages never touches a session.
  */
 export interface Page {
@@ -100,7 +100,7 @@ export interface State {
   sqlText: string;
   /** The name the query page opened with sqlText takes ("" = "From JSON"). */
   sqlName: string;
-  /** The database the query page opened next should target ("" = the connection tab's own). Set with sqlText or alone ("Open SQL Editor"); the query workspace takes it when it gives the page a query. */
+  /** The database the query page opened next should target ("" = the connection tab's own). Set with sqlText or alone (a new query in a database); the query workspace takes it when it gives the page a query. */
   sqlDb: string;
   /** The coding agent that handed over sqlText (open_in_loupe), for the query page to say so. */
   sqlFrom: { client: string; at: number } | null;
@@ -150,9 +150,14 @@ export const PAGE_CLOSED = "loupe:page-closed";
 /** Query pages one connection tab may hold: each keeps its text, results and run. */
 export const MAX_QUERY_PAGES = 30;
 
+/** Why closing a page would lose something. `kind` picks the buttons the page strip asks with; `text` is what it says. */
+export interface CloseWarning {
+  kind: "transaction" | "script" | "unsaved";
+  text: string;
+}
 /** Why closing a page would lose something (null: nothing). The query workspace says: it owns the query texts and their transactions. */
-let dirtyQuery: (l: Loc) => string | null = () => null;
-export const onDirtyCheck = (f: (l: Loc) => string | null) => void (dirtyQuery = f);
+let dirtyQuery: (l: Loc) => CloseWarning | null = () => null;
+export const onDirtyCheck = (f: (l: Loc) => CloseWarning | null) => void (dirtyQuery = f);
 export const closeWarning = (l: Loc) => dirtyQuery(l);
 
 let pageSeq = 0;
@@ -426,7 +431,7 @@ export function openWorkspace(ws: Workspace) {
   s.openPage(ws === "sql" || ws === "dashboard" || ws === "activity" || free ? { ws } : { ws, table, pk: null }, { reuse: false });
 }
 
-/** "Open SQL Editor": a new query page, in `database` when that is not the connection tab's own. */
+/** A new query page, in `database` when that is not the connection tab's own. */
 export function openSqlEditor(database = "") {
   useStore.setState({ sqlDb: database });
   useStore.getState().openPage({ ws: "sql" }, { reuse: false });
@@ -503,5 +508,5 @@ export async function writeClipboard(text: string): Promise<boolean> {
 
 export async function copy(text: string, label = "Copied") {
   const ok = await writeClipboard(text);
-  useStore.getState().notify(ok ? `${label}  ${text.length > 64 ? text.slice(0, 64) + "…" : text}` : "The clipboard is not available");
+  useStore.getState().notify(ok ? `${label}  ${text.length > 64 ? text.slice(0, 64) + "…" : text}` : "Could not copy. The clipboard is not available.");
 }

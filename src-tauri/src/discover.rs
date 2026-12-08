@@ -116,8 +116,11 @@ async fn pg(cfg: &ConnConfig, pw: &str) -> Res<Discovered> {
         });
     }
     let last = last.unwrap_or_else(|| DbError::input("No database to connect to."));
+    // The last error's code names only one of the databases tried, so it is said in the message, not as the error's own.
+    let said = last.message.trim_end_matches('.').to_string() + &last.code.as_deref().map(|c| format!(" ({c})")).unwrap_or_default();
     Err(DbError {
-        message: format!("One database has to be opened to read the list, and this account may open none of those it tried ({}): {} Type a database the account can open in the Database field and browse again, or type the one you want.", tried.join(", "), last.message.trim_end_matches('.').to_string() + "."),
+        message: format!("Could not open any of the databases tried to read the list ({}): {said}. Enter a database this account can open in the Database field, then browse again.", tried.join(", ")),
+        code: None,
         ..last
     })
 }

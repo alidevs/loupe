@@ -164,7 +164,7 @@ function profile(c: ResultColumn, i: number, rows: unknown[][]): Field {
   };
 }
 
-export const ROLE_LABEL: Record<Role, string> = { num: "Number", time: "Time", cat: "Category", bool: "Yes/No", id: "Identifier", json: "JSON" };
+export const ROLE_LABEL: Record<Role, string> = { num: "Number", time: "Time", cat: "Category", bool: "Boolean", id: "Identifier", json: "JSON" };
 
 /* Recommendations ------------------------------------------------------------------------------------------------ */
 

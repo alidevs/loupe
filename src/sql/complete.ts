@@ -1,3 +1,4 @@
+import { plural } from "../lib/format";
 // Engine-aware completion for the SQL editor and the filter bar. Reads the cached catalog only: no query runs while typing.
 import { startCompletion, type Completion, type CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
@@ -131,7 +132,7 @@ function build(a: Analysis, c: Cx): Completion[] | null {
       type: t.kind.includes("view") ? "view" : "table",
       detail: qualify ? t.schema : undefined,
       apply: qualify ? `${ident(t.schema)}.${ident(t.name)}` : ident(t.name),
-      info: [t.comment, `${t.columns.length} columns${t.estimate != null ? `, about ${t.estimate.toLocaleString("en-US")} rows` : ""}`].filter(Boolean).join("\n"),
+      info: [t.comment, `${plural(t.columns.length, "column")}${t.estimate != null ? `, about ${plural(t.estimate, "row")}` : ""}`].filter(Boolean).join("\n"),
       boost,
     };
   };
@@ -184,7 +185,7 @@ function build(a: Analysis, c: Cx): Completion[] | null {
             if (col.fk?.table === st.id) join(o, (al) => `${al}.${quoteIdent(engine, col.name)} = ${s.alias}.${quoteIdent(engine, col.fk!.column)}`, `${o.name}.${col.name} references ${st.name}`);
       }
     }
-    for (const s of a.ctes) out.push({ label: s.name, type: "cte", detail: s.columns?.length ? `${s.columns.length} columns` : "cte", apply: ident(s.name), boost: 55 });
+    for (const s of a.ctes) out.push({ label: s.name, type: "cte", detail: s.columns?.length ? plural(s.columns.length, "column") : "cte", apply: ident(s.name), boost: 55 });
     if (engine === "postgres") for (const sc of db.schemas) if (sc !== "public") out.push({ label: sc, type: "schema", apply: afterAccept(`${ident(sc)}.`, true), boost: 40 });
     for (const t of db.tables) out.push(tableItem(t, 50));
     return out;

@@ -4,6 +4,7 @@ import { Check, ClockCounterClockwise, Code, Database, PaintBrush, Robot, X } fr
 import { api, isDbError, type ExportFormat } from "../data/api";
 import { MAX_ROW_LIMIT, useGlass, useSettings, type Settings } from "../data/settings";
 import { FAMILIES, resolveTheme, type Family } from "../data/themes";
+import { plural } from "../lib/format";
 import { useStore } from "../store";
 import { Row, Seg, Switch, useSheetEscape } from "../ui/Controls";
 import { AiAccess } from "./AiAccess";
@@ -46,7 +47,7 @@ function Sheet() {
         <div className="st-main">
           <header className="st-head">
             <span className="st-title">{current.label}</span>
-            <button className="btn icon" onClick={close} aria-label="Close settings" data-tip="Close  esc">
+            <button className="btn icon" onClick={close} aria-label="Close settings" data-tip="Close  Esc">
               <X size={14} weight="bold" />
             </button>
           </header>
@@ -202,8 +203,8 @@ function Appearance() {
       <Row label="Liquid Glass" hint={GLASS_HINT[glassState]}>
         <Switch label="Liquid Glass" on={glass} onChange={(v) => set({ glass: v })} />
       </Row>
-      <Row label="Increase Contrast" hint={glass && glassState !== "reduced" ? "Stronger tints, separators, quiet text and selection. Glass stays." : "Available with Liquid Glass."}>
-        <Switch label="Increase Contrast" on={glass && glassContrast} disabled={!glass || glassState === "reduced"} onChange={(v) => set({ glassContrast: v })} />
+      <Row label="Glass contrast" hint={!glass ? "Available with Liquid Glass." : glassState === "reduced" ? "Not available while macOS keeps Loupe opaque." : "Stronger tints, separators, quiet text and selection."}>
+        <Switch label="Glass contrast" on={glass && glassContrast} disabled={!glass || glassState === "reduced"} onChange={(v) => set({ glassContrast: v })} />
       </Row>
       <div className="st-sub">Theme</div>
       <div className="tcs" role="radiogroup" aria-label="Theme">
@@ -283,7 +284,7 @@ function Data() {
       <Row label="SQL row limit" hint="Rows a query returns when it has no LIMIT of its own. A query with a LIMIT can return up to 50,000.">
         <RowLimit />
       </Row>
-      <Row label="NULL" hint="How an empty value reads in grids and the inspector. Copies and exports are not affected.">
+      <Row label="NULL display" hint="How NULL appears in grids and the inspector. Copies and exports are not affected.">
         <Seg
           label="NULL display"
           value={s.nullDisplay}
@@ -363,32 +364,32 @@ function HistoryPane() {
     setAsk(null);
     try {
       const n = await api.historyClear(beforeMs);
-      setResult(n === 0 ? "Nothing to remove." : `Removed ${n.toLocaleString("en-US")} ${n === 1 ? "entry" : "entries"}.`);
+      setResult(n === 0 ? "Nothing to clear." : `Cleared ${plural(n, "entry", "entries")}.`);
     } catch (e) {
-      setResult(isDbError(e) ? e.message : "The history could not be cleared.");
+      setResult(isDbError(e) ? e.message : "Could not clear the history.");
     }
   };
   return (
     <>
-      <Row label="Keep entries for" hint="Older statements are removed automatically.">
+      <Row label="Keep entries for" hint="Older entries are removed automatically.">
         <Seg label="Retention" value={s.historyRetentionDays} options={DAYS.map((n) => [n, `${n} days`] as const)} onChange={(v) => s.set({ historyRetentionDays: v })} />
       </Row>
       <Row label="Keep at most" hint="The oldest entries go first when the history grows past this.">
         <Seg label="Maximum entries" value={s.historyMaxEntries} options={MAX_ENTRIES.map((n) => [n, n.toLocaleString("en-US")] as const)} onChange={(v) => s.set({ historyMaxEntries: v })} />
       </Row>
-      <Row label="Show internal queries" hint="The reads made to draw schemas, names and records. The history screen hides them unless this is on.">
+      <Row label="Show internal queries" hint="Queries Loupe runs to load schemas, names and records. Hidden in History unless this is on.">
         <Switch label="Show internal queries by default" on={s.historyShowInternal} onChange={(v) => s.set({ historyShowInternal: v })} />
       </Row>
-      <Row label="Clear older entries" hint="Remove statements that started before the chosen age.">
+      <Row label="Clear older entries" hint="Clear entries older than the chosen age. This cannot be undone.">
         <Seg label="Clear older than" value={days} options={DAYS.map((n) => [n, `${n} days`] as const)} onChange={setDays} />
         {ask === "older" ? (
           <div className="st-actions">
-            <span className="cs-confirm">Remove entries older than {days} days?</span>
-            <button className="btn" onClick={() => setAsk(null)}>
+            <span className="cs-confirm">Clear entries older than {days} days?</span>
+            <button className="btn" autoFocus onClick={() => setAsk(null)}>
               Cancel
             </button>
             <button className="btn outline cs-danger" onClick={() => clear(Date.now() - days * 86_400_000)}>
-              Remove
+              Clear
             </button>
           </div>
         ) : (
@@ -397,11 +398,11 @@ function HistoryPane() {
           </button>
         )}
       </Row>
-      <Row label="Clear history" hint="Remove every recorded statement. This cannot be undone.">
+      <Row label="Clear history" hint="Clear every entry. This cannot be undone.">
         {ask === "all" ? (
           <div className="st-actions">
-            <span className="cs-confirm">Remove every entry?</span>
-            <button className="btn" onClick={() => setAsk(null)}>
+            <span className="cs-confirm">Clear every entry?</span>
+            <button className="btn" autoFocus onClick={() => setAsk(null)}>
               Cancel
             </button>
             <button className="btn outline cs-danger" onClick={() => clear(null)}>
@@ -413,7 +414,7 @@ function HistoryPane() {
             Clear history
           </button>
         )}
-        {result && <span className="st-result">{result}</span>}
+        {result && <span className="st-result" role="status">{result}</span>}
       </Row>
     </>
   );

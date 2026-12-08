@@ -135,6 +135,6 @@ await q.hydrate();
 q.persist("c/a", saved(["would replace what could not be read"]));
 await settle();
 assert.equal(received.length, 0);
-assert.ok(toasts.some((t) => t.includes("could not be read") && t.includes("Nothing is saved over them")), toasts.join(" | "));
+assert.ok(toasts.some((t) => t.includes("could not be read") && t.includes("Queries are not saved in this session")), toasts.join(" | "));
 
 console.log("queries-check: ok");

@@ -2,22 +2,17 @@
 // blocking forest (who waits for whom, from the root blocker down), and the session list's filter and order.
 // Pure: no React, no store, so dev/activity-check.ts can check it on its own.
 import type { ActivitySession, ActivitySnapshot, ActivityWait } from "../data/api";
+import { duration, took } from "../lib/format";
 
 /** A statement running this long counts as long-running. */
 export const LONG_QUERY_MS = 30_000;
 /** A transaction idle this long is worth a look: it holds its locks and snapshot the whole time. */
 export const LONG_IDLE_TX_MS = 60_000;
 
-/** A duration for people: 850 ms, 4.2 s, 38 s, 3m 05s, 2h 14m, 3d 4h. Unknown: an en dash. */
+/** A duration in the interface's one style: 850 ms, 4.26 s, 38 s, 3 min 5 s, 2 h 14 min, 3 d 4 h. Unknown: an en dash. */
 export function fmtDur(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return "–";
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 10_000) return `${(Math.floor(ms / 100) / 10).toFixed(1)} s`;
-  const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
-  return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
+  return ms < 10_000 ? took(ms) : duration(ms);
 }
 
 export const idleInTx = (s: ActivitySession) => s.state.startsWith("idle in transaction");

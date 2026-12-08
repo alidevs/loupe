@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Prohibit, X } from "@phosphor-icons/react";
 import type { Column } from "../data/model";
 import { listOf, literalOf, parseLiteral, type Elem } from "../lib/pgarray";
+import { plural } from "../lib/format";
 import { HlArea, lexPgArray } from "../ui/Syntax";
 import { temporalOf, type Temporal } from "./temporal";
 
@@ -140,7 +141,7 @@ export function ArrayControl({ col, engine, d, set }: { col: Column; engine: str
     : !d.literal
       ? xs.length === 0
         ? "Empty array"
-        : `${xs.length} element${xs.length === 1 ? "" : "s"}`
+        : plural(xs.length, "element")
       : parsed && !("error" in parsed) && parsed.dims > 1
         ? `${parsed.dims} dimensions, as array syntax`
         : parsed && !("error" in parsed) && parsed.bounds
@@ -174,7 +175,7 @@ export function ArrayControl({ col, engine, d, set }: { col: Column; engine: str
         type="text"
         className={`ae-in tk-${kindLabel}${x === null ? " nulled" : ""}`}
         value={x ?? ""}
-        placeholder={x === null ? "" : tmp ? tmp.hint : col.elem === "uuid" ? "00000000-0000-0000-0000-000000000000" : "empty text"}
+        placeholder={x === null ? "" : tmp ? tmp.hint : col.elem === "uuid" ? "00000000-0000-0000-0000-000000000000" : "empty string"}
         onChange={(e) => edit(i, e.target.value)}
       />
     );
@@ -237,16 +238,16 @@ export function ArrayControl({ col, engine, d, set }: { col: Column; engine: str
                   {x === null && <span className="v-null ae-nulltok">NULL</span>}
                 </span>
                 <span className="ae-acts">
-                  <button type="button" tabIndex={-1} className={x === null ? "on" : ""} aria-label="NULL element" data-tip={x === null ? "Give it a value  ⌘⇧⌫" : "Make this element NULL  ⌘⇧⌫"} onClick={() => nullAt(i)}>
+                  <button type="button" tabIndex={-1} className={x === null ? "on" : ""} aria-label={x === null ? `Give element ${i + 1} a value` : `Make element ${i + 1} NULL`} data-tip={x === null ? "Give it a value  ⌘⇧⌫" : "Make this element NULL  ⌘⇧⌫"} onClick={() => nullAt(i)}>
                     <Prohibit size={12} />
                   </button>
-                  <button type="button" tabIndex={-1} aria-label="Move up" data-tip="Move up  ⌥↑" disabled={i === 0} onClick={() => move(i, -1)}>
+                  <button type="button" tabIndex={-1} aria-label={`Move element ${i + 1} up`} data-tip="Move up  ⌥↑" disabled={i === 0} onClick={() => move(i, -1)}>
                     <ArrowUp size={12} />
                   </button>
-                  <button type="button" tabIndex={-1} aria-label="Move down" data-tip="Move down  ⌥↓" disabled={i === xs.length - 1} onClick={() => move(i, 1)}>
+                  <button type="button" tabIndex={-1} aria-label={`Move element ${i + 1} down`} data-tip="Move down  ⌥↓" disabled={i === xs.length - 1} onClick={() => move(i, 1)}>
                     <ArrowDown size={12} />
                   </button>
-                  <button type="button" tabIndex={-1} aria-label="Remove" data-tip="Remove  ⌘⌫" onClick={() => remove(i)}>
+                  <button type="button" tabIndex={-1} aria-label={`Remove element ${i + 1}`} data-tip="Remove  ⌘⌫" onClick={() => remove(i)}>
                     <X size={12} />
                   </button>
                 </span>
@@ -256,7 +257,7 @@ export function ArrayControl({ col, engine, d, set }: { col: Column; engine: str
           {xs.length > shown && (
             <li className="ae-more">
               <button type="button" className="ae-act" onClick={() => setShown(xs.length)}>
-                Show all {xs.length} elements
+                Show all {plural(xs.length, "element")}
               </button>
             </li>
           )}

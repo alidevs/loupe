@@ -5,12 +5,13 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api } from "../data/api";
 import { useStore } from "../store";
+import { duration } from "../lib/format";
 
 export type VarType = "text" | "number" | "boolean" | "date" | "daterange" | "select" | "query";
 export const VAR_TYPES: { id: VarType; label: string }[] = [
   { id: "text", label: "Text" },
   { id: "number", label: "Number" },
-  { id: "boolean", label: "Yes / No" },
+  { id: "boolean", label: "Boolean" },
   { id: "date", label: "Date" },
   { id: "daterange", label: "Date range" },
   { id: "select", label: "Dropdown" },
@@ -40,7 +41,7 @@ export interface DashVar {
 export type Viz = "kpi" | "gauge" | "line" | "area" | "bar" | "combo" | "waterfall" | "donut" | "funnel" | "treemap" | "scatter" | "histogram" | "boxplot" | "heatmap" | "calendar" | "table" | "text";
 /** In picker order, grouped by what the chart answers. */
 export const VIZ: { id: Viz; label: string; group: "Single value" | "Trends" | "Comparison" | "Parts of a whole" | "Distribution" | "Detail"; hint: string }[] = [
-  { id: "kpi", label: "Number", group: "Single value", hint: "One headline value, optionally compared with another" },
+  { id: "kpi", label: "Big number", group: "Single value", hint: "One headline value, optionally compared with another" },
   { id: "gauge", label: "Gauge", group: "Single value", hint: "One value as progress toward a target" },
   { id: "line", label: "Line", group: "Trends", hint: "Values over time or an ordered axis" },
   { id: "area", label: "Area", group: "Trends", hint: "Volume over time; stack series to show totals" },
@@ -62,6 +63,20 @@ export const VIZ: { id: Viz; label: string; group: "Single value" | "Trends" | "
 export type NumFormat = "auto" | "number" | "currency" | "percent" | "compact";
 export type DateFormat = "auto" | "date" | "datetime" | "month" | "year";
 export type Agg = "sum" | "avg" | "min" | "max" | "count" | "first";
+
+/** The ways rows sharing a label combine, as the editor names them (chart notes say them in lower case). */
+export const AGGS: [Agg, string][] = [
+  ["sum", "Sum"],
+  ["avg", "Average"],
+  ["min", "Minimum"],
+  ["max", "Maximum"],
+  ["count", "Count"],
+  ["first", "First"],
+];
+export const aggWord = (a: Agg) => AGGS.find(([id]) => id === a)![1].toLowerCase();
+
+/** What a person reads when a save is refused because the stored dashboard moved on (the backend's own text names revisions, for agents). */
+export const NOT_SAVED = "Not saved: this dashboard was changed elsewhere (by an agent or another tab). Reopen it to see the current version.";
 /** What a result column is used as. `id` and `json` are never values; `bool` reads as a category. */
 export type Role = "num" | "time" | "cat" | "bool" | "id" | "json";
 
@@ -199,7 +214,7 @@ export function fit(widgets: Widget[], first?: string): Widget[] {
 export const INTERVALS = [10, 30, 60, 300, 900];
 /** Production polls no faster than this, and never starts polling on its own. */
 export const PROD_MIN_SECONDS = 60;
-export const intervalLabel = (s: number) => (s < 60 ? `${s}s` : `${s / 60}m`);
+export const intervalLabel = (s: number) => duration(s * 1000);
 
 /* Store ------------------------------------------------------------------------------------------------------ */
 

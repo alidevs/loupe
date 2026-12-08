@@ -4,7 +4,7 @@ import { api, INTERNAL_ORIGINS, isDbError, type HistoryEntry, type HistoryQuery,
 import { useLive } from "../data/live";
 import { settings } from "../data/settings";
 import { openConnectionTab } from "../data/tabs";
-import { duration, grouped, relative } from "../lib/format";
+import { clock, dateTime, dateTimeShort, dayDate, grouped, plural, relative, took } from "../lib/format";
 import { copy, useStore } from "../store";
 import { EnvBadge } from "../ui/Env";
 import { Popover, usePop } from "../ui/Popover";
@@ -35,11 +35,10 @@ const LABEL = Object.fromEntries([...USER, ...OWN]) as Record<QueryOrigin, strin
 
 type Item = { day: string; key: string } | { e: HistoryEntry };
 
-const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour12: false });
-const full = (at: number) => new Date(at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "medium" });
-const took = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s` : duration(ms));
 const firstLine = (sql: string) => sql.trim().split("\n", 1)[0].replace(/\s+/g, " ");
-const outcome = (e: HistoryEntry) => (!e.ok ? "failed" : e.rows != null ? `${grouped(e.rows)} ${e.rows === 1 ? "row" : "rows"}` : e.affected != null ? `${grouped(e.affected)} changed` : "");
+/** An entry whose result Loupe does not know: a COMMIT sent without an answer ("Outcome unknown: …", tx.rs) or a script statement without one ("No answer: …", script.rs). It is never shown as a plain failure: the change may have happened. */
+const unsure = (e: HistoryEntry) => (e.ok ? null : e.error?.startsWith("Outcome unknown:") ? "Outcome unknown" : e.error?.startsWith("No answer:") ? "No answer" : null);
+const outcome = (e: HistoryEntry) => (!e.ok ? (unsure(e) ?? "Failed").toLowerCase() : e.rows != null ? plural(e.rows, "row") : e.affected != null ? `${grouped(e.affected)} changed` : "");
 
 function dayLabel(at: number) {
   const d = new Date(at);
@@ -47,7 +46,7 @@ function dayLabel(at: number) {
   const diff = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000);
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
-  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === t.getFullYear() ? undefined : "numeric" });
+  return dayDate(at);
 }
 
 export function HistoryView() {
@@ -254,7 +253,7 @@ export function HistoryView() {
                 }}
               />
               <span className="tg">{internal && <Check size={9} weight="bold" />}</span>
-              Internal queries
+              Internal reads
             </label>
             <span className="hv-count dim">{loading && !rows.length ? "" : `${grouped(rows.length)}${done ? "" : "+"} ${rows.length === 1 && done ? "statement" : "statements"}`}</span>
           </>
@@ -295,7 +294,7 @@ export function HistoryView() {
                     onClick={() => setSel(it.e.id)}
                     onDoubleClick={() => openInEditor(it.e)}
                   >
-                    <span className="hv-time mono" data-tip={`${full(it.e.at)}\n${relative(it.e.at)}`}>
+                    <span className="hv-time mono" data-tip={`${dateTime(it.e.at)}\n${relative(it.e.at)}`}>
                       {clock(it.e.at)}
                     </span>
                     <span className="hv-conn">
@@ -305,7 +304,7 @@ export function HistoryView() {
                     <span className={`hv-origin${it.e.internal ? " int" : ""}`}>{it.e.internal ? `internal · ${LABEL[it.e.origin] ?? it.e.origin}` : (LABEL[it.e.origin] ?? it.e.origin)}</span>
                     <span className="hv-ms mono">{took(it.e.ms)}</span>
                     <span className="hv-n mono">{outcome(it.e)}</span>
-                    <span className={`hv-dot ${it.e.ok ? "ok" : "bad"}`} data-tip={it.e.ok ? "Succeeded" : (it.e.error ?? "Failed")} />
+                    <span className={`hv-dot ${it.e.ok ? "ok" : unsure(it.e) ? "warn" : "bad"}`} role="img" aria-label={it.e.ok ? "Succeeded" : (unsure(it.e) ?? "Failed")} data-tip={it.e.ok ? "Succeeded" : (it.e.error ?? "Failed")} />
                     <span className="hv-sql mono">{firstLine(it.e.sql)}</span>
                   </button>
                 ) : (
@@ -320,7 +319,7 @@ export function HistoryView() {
                   {error ? (
                     <p className="hv-fail">{error}</p>
                   ) : loading ? (
-                    <p>Loading</p>
+                    <p>Loading…</p>
                   ) : filtered ? (
                     <p>No statements match these filters.</p>
                   ) : (
@@ -352,10 +351,9 @@ const runState = (r: ScriptRecord): RunState =>
 const RUN_TEXT: Record<RunState, string> = { ok: "Ran", bad: "Stopped", unknown: "Outcome unknown", interrupted: "Interrupted" };
 /** Runs listed at first, and added each time the list is scrolled to its end. */
 const RUNS_PAGE = 50;
-const STEP_TEXT: Record<ScriptRecord["steps"][number]["status"], string> = { ok: "Ran", failed: "Failed", cancelled: "Cancelled", unknown: "No answer", skipped: "Not run", pending: "Not run", running: "Running" };
+const STEP_TEXT: Record<ScriptRecord["steps"][number]["status"], string> = { ok: "Ran", failed: "Failed", cancelled: "Canceled", unknown: "No answer", skipped: "Not run", pending: "Not run", running: "Running" };
 const STEP_DOT: Record<ScriptRecord["steps"][number]["status"], string> = { ok: "ok", failed: "bad", cancelled: "bad", unknown: "warn", skipped: "off", pending: "off", running: "warn" };
 const FATE: Record<ScriptFate, string> = { pending: "in transaction", committed: "committed", rolledBack: "rolled back", unknown: "outcome unknown" };
-const when = (at: number) => `${new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock(at).slice(0, 5)}`;
 
 /** Script runs (src-tauri/src/script.rs History): Run Script's, then the Migration Runner's of Loupe 0.14, newest first.
  *  The list holds each run's facts only; the selected run is read whole. */
@@ -410,7 +408,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
         <div className="hv-cols hv-runs hv-head label">
           <span>Started</span>
           <span>Connection</span>
-          <span>Run</span>
+          <span>Type</span>
           <span className="hv-ms">Took</span>
           <span className="hv-n">Statements</span>
           <span />
@@ -421,8 +419,8 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
             const st = r.outcome;
             return (
               <button key={r.id} className={`hv-cols hv-runs hv-row${st === "ok" ? "" : " failed"}${r.id === sel ? " on" : ""}`} onClick={() => setSel(r.id)}>
-                <span className="hv-time mono" data-tip={`${full(r.startedAt)}\n${relative(r.startedAt)}`}>
-                  {when(r.startedAt)}
+                <span className="hv-time mono" data-tip={`${dateTime(r.startedAt)}\n${relative(r.startedAt)}`}>
+                  {dateTimeShort(r.startedAt)}
                 </span>
                 <span className="hv-conn">
                   <EnvBadge env={r.environment} short />
@@ -431,7 +429,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
                 <span className="hv-origin">{r.kind === "migration" ? "Migration Runner" : "Run Script"}</span>
                 <span className="hv-ms mono">{r.finishedAt ? took(r.finishedAt - r.startedAt) : ""}</span>
                 <span className="hv-n mono">{grouped(r.count)}</span>
-                <span className={`hv-dot ${st === "ok" ? "ok" : st === "bad" ? "bad" : "warn"}`} data-tip={RUN_TEXT[st]} />
+                <span className={`hv-dot ${st === "ok" ? "ok" : st === "bad" ? "bad" : "warn"}`} role="img" aria-label={RUN_TEXT[st]} data-tip={RUN_TEXT[st]} />
                 <span className="hv-sql">{r.summary || "Running…"}</span>
               </button>
             );
@@ -439,7 +437,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
           {!runs?.length && (
             <div className="hv-empty">
               <ClockCounterClockwise size={22} />
-              {error ? <p className="hv-fail">{error}</p> : !runs ? <p>Loading</p> : needle || connId ? <p>No script runs match these filters.</p> : <p>Scripts you run with Run Script show up here, with what each statement did.</p>}
+              {error ? <p className="hv-fail">{error}</p> : !runs ? <p>Loading…</p> : needle || connId ? <p>No script runs match these filters.</p> : <p>Scripts you run with Run Script show up here, with what each statement did.</p>}
             </div>
           )}
         </div>
@@ -449,7 +447,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
           <RunDetail r={run} removed={!configs.some((c) => c.id === run.connId)} />
         ) : (
           <div className="hv-empty">
-            <p>{head ? "Loading" : "Select a run to read what each statement did."}</p>
+            <p>{head ? "Loading…" : "Select a run to read what each statement did."}</p>
           </div>
         )}
       </aside>
@@ -469,7 +467,7 @@ function RunDetail({ r, removed }: { r: ScriptRecord; removed: boolean }) {
       <dl className="hv-facts">
         <dt>Started</dt>
         <dd>
-          {full(r.startedAt)} <span className="dim">{relative(r.startedAt)}</span>
+          {dateTime(r.startedAt)} <span className="dim">{relative(r.startedAt)}</span>
         </dd>
         <dt>Connection</dt>
         <dd>
@@ -524,7 +522,7 @@ function Detail({ e, canOpen, onOpen }: { e: HistoryEntry; canOpen: boolean; onO
   return (
     <div className="hv-d">
       <div className="hv-dh">
-        <span className={`hv-status ${e.ok ? "ok" : "bad"}`}>{e.ok ? "Succeeded" : "Failed"}</span>
+        <span className={`hv-status ${e.ok ? "ok" : unsure(e) ? "warn" : "bad"}`}>{e.ok ? "Succeeded" : (unsure(e) ?? "Failed")}</span>
         <span className={`hv-origin${e.internal ? " int" : ""}`}>{e.internal ? `internal · ${LABEL[e.origin] ?? e.origin}` : (LABEL[e.origin] ?? e.origin)}</span>
       </div>
       <div className="hv-acts">
@@ -533,13 +531,13 @@ function Detail({ e, canOpen, onOpen }: { e: HistoryEntry; canOpen: boolean; onO
           Copy SQL
         </button>
         <button className="btn primary" disabled={!canOpen} onClick={onOpen} data-tip={canOpen ? undefined : "This connection has been removed"}>
-          Open in Query editor
+          Open in new query page
         </button>
       </div>
       <dl className="hv-facts">
         <dt>When</dt>
         <dd>
-          {full(e.at)} <span className="dim">{relative(e.at)}</span>
+          {dateTime(e.at)} <span className="dim">{relative(e.at)}</span>
         </dd>
         <dt>Connection</dt>
         <dd>

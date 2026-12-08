@@ -3,12 +3,18 @@
 import assert from "node:assert/strict";
 import type { ActivitySession, ActivitySnapshot, ActivityWait } from "../src/data/api";
 import type { Node } from "../src/activity/model";
-import { chainOf, countsOf, fmtDur, forestOf, graphOf, intervalsFor, listOf, statusOf } from "../src/activity/model";
+// model.ts reaches settings.ts through format.ts, which touches window and localStorage on load: stub them first (see profile-check.ts).
+Object.assign(globalThis, {
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} },
+  document: { documentElement: { dataset: {}, classList: { add() {}, remove() {} } } },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+});
+const { chainOf, countsOf, fmtDur, forestOf, graphOf, intervalsFor, listOf, statusOf } = await import("../src/activity/model");
 
 // Durations read at a glance, never with more precision than helps.
 assert.deepEqual(
-  [null, 0, 850, 4260, 9999, 38_400, 185_000, 3_600_000 * 2 + 14 * 60_000, 86_400_000 * 3 + 3_600_000 * 4].map(fmtDur),
-  ["–", "0 ms", "850 ms", "4.2 s", "9.9 s", "38 s", "3m 05s", "2h 14m", "3d 4h"],
+  [null, 0, 850, 4260, 9990, 38_400, 185_000, 3_600_000 * 2 + 14 * 60_000, 86_400_000 * 3 + 3_600_000 * 4].map(fmtDur),
+  ["–", "0 ms", "850 ms", "4.26 s", "9.99 s", "38 s", "3 min 5 s", "2 h 14 min", "3 d 4 h"],
 );
 
 const ses = (id: string, p: Partial<ActivitySession> = {}): ActivitySession => ({ id, db: "app", user: "u", app: "", client: "", state: "idle", kind: "client", hidden: false, queryMs: null, xactMs: null, stateMs: 1000, wait: null, lockWait: false, sql: null, sqlRunning: false, ...p });

@@ -5,10 +5,11 @@ import { ArrowSquareOut, CircleNotch, Copy, DotsThree, MagnifyingGlass, PencilSi
 import { useLive } from "../data/live";
 import { pageLoc, useLoc, useStore } from "../store";
 import { Popover, usePop } from "../ui/Popover";
-import { relative } from "../lib/format";
+import { plural, relative } from "../lib/format";
 import { Board } from "./Board";
-import { blankDashboard, COLS, duplicate, fit, openDashboard, useDashboards, type Dashboard, type Viz } from "./model";
+import { blankDashboard, COLS, duplicate, fit, NOT_SAVED, openDashboard, useDashboards, type Dashboard, type Viz } from "./model";
 import { openConnectionTab } from "../data/tabs";
+import { isDbError } from "../data/api";
 import "react-grid-layout/css/styles.css";
 import "react-resizable/css/styles.css";
 import "../styles/dash.css";
@@ -25,7 +26,7 @@ export default function DashboardView() {
         <CircleNotch size={16} className="spin" />
       </div>
     );
-  if (error) return <div className="dh-wait bad">Dashboards could not be read: {error}</div>;
+  if (error) return <div className="dh-wait bad" role="alert">{error}</div>;
   const d = loc.query ? all.find((x) => x.id === loc.query) : undefined;
   if (loc.query && !d) return <Gone />;
   if (d && d.connection !== cfg.id) return <Elsewhere d={d} here={cfg.id} />;
@@ -37,7 +38,7 @@ function Gone() {
   const go = useStore((s) => s.go);
   return (
     <div className="dh-wait">
-      <p>This dashboard was deleted.</p>
+      <p>This dashboard no longer exists.</p>
       <button className="btn" onClick={() => go({ query: null })}>
         All dashboards
       </button>
@@ -53,7 +54,7 @@ function Elsewhere({ d, here }: { d: Dashboard; here: string }) {
   return (
     <div className="dh-wait">
       <p>
-        “{d.name}” belongs to {owner ? owner.name : "a connection that was deleted"}.
+        “{d.name}” belongs to {owner ? owner.name : "a deleted connection"}.
       </p>
       {owner ? (
         <button className="btn primary" onClick={() => void openConnectionTab(owner.id).then(() => openDashboard(d.id))}>
@@ -87,6 +88,7 @@ function Library() {
   const [q, setQ] = useState("");
   const [order, setOrder] = useState<Order>("recent");
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [confirmOrphan, setConfirmOrphan] = useState<string | null>(null);
   const mine = useMemo(() => all.filter((d) => d.connection === cfg.id), [all, cfg.id]);
   const needle = q.trim().toLowerCase();
   const shown = useMemo(
@@ -108,10 +110,10 @@ function Library() {
       await save(d);
       go({ query: d.id });
     } catch (e) {
-      notify(`Could not create the dashboard: ${e}`);
+      notify(`Could not create the dashboard: ${isDbError(e) ? e.message : e}`);
     }
   };
-  const act = (f: () => Promise<void>) => void f().catch((e) => notify(`Dashboards: ${e?.message ?? e}`));
+  const act = (f: () => Promise<void>) => void f().catch((e) => notify(e?.kind === "conflict" ? NOT_SAVED : `Dashboards: ${e?.message ?? e}`));
   const open = (d: Dashboard, e?: RMouseEvent) => (e && (e.metaKey || e.button === 1) ? openInNewTab(d.id) : go({ query: d.id }));
 
   // Arrow keys move between cards, as in the connection gallery.
@@ -133,7 +135,7 @@ function Library() {
           <h1>Dashboards</h1>
           <p className="dim">
             {cfg.name}
-            {db ? ` · ${db}` : ""} · {mine.length} {mine.length === 1 ? "dashboard" : "dashboards"}, saved on this Mac
+            {db ? ` · ${db}` : ""} · {plural(mine.length, "dashboard")}, saved on this Mac
           </p>
         </div>
         <button className="btn primary" onClick={() => void create()}>
@@ -151,7 +153,7 @@ function Library() {
               </button>
             )}
           </div>
-          <div className="seg dseg" role="radiogroup" aria-label="Order">
+          <div className="seg dseg" role="radiogroup" aria-label="Sort by">
             {(
               [
                 ["recent", "Recently edited"],
@@ -216,15 +218,29 @@ function Library() {
               <li key={d.id} className="dx-row orphan">
                 <span className="dx-name">{d.name}</span>
                 <span className="dim">
-                  {d.widgets.length} {d.widgets.length === 1 ? "widget" : "widgets"} · {d.database || "no database"}
+                  {plural(d.widgets.length, "widget")} · {d.database || "no database"}
                 </span>
                 <span className="grow" />
-                <button className="btn" onClick={() => act(() => save({ ...d, connection: cfg.id, database: d.database || db }))}>
-                  Move here
-                </button>
-                <button className="btn icon" onClick={() => act(() => remove(d.id))} aria-label={`Delete ${d.name}`} data-tip="Delete">
-                  <Trash size={12} />
-                </button>
+                {confirmOrphan === d.id ? (
+                  <>
+                    <span>Delete “{d.name}”? This cannot be undone.</span>
+                    <button className="btn cs-danger" onClick={() => (setConfirmOrphan(null), act(() => remove(d.id)))}>
+                      Delete
+                    </button>
+                    <button className="btn" onClick={() => setConfirmOrphan(null)} autoFocus>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button className="btn" onClick={() => act(() => save({ ...d, connection: cfg.id, database: d.database || db }))}>
+                      Move to {cfg.name}
+                    </button>
+                    <button className="btn icon" onClick={() => setConfirmOrphan(d.id)} aria-label={`Delete ${d.name}`} data-tip="Delete…">
+                      <Trash size={12} />
+                    </button>
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -288,19 +304,19 @@ function Card(p: { d: Dashboard; isOpen: boolean; renaming: boolean; onOpen: (e?
       )}
       <div className="dx-meta">
         <span>
-          {d.widgets.length} {d.widgets.length === 1 ? "widget" : "widgets"}
-          {vars ? ` · ${vars} ${vars === 1 ? "variable" : "variables"}` : ""} · edited {relative(d.updated)}
+          {plural(d.widgets.length, "widget")}
+          {vars ? ` · ${plural(vars, "variable")}` : ""} · edited {relative(d.updated)}
         </span>
         {p.isOpen && <span className="dx-badge">Open</span>}
       </div>
       {confirm ? (
         <div className="dx-confirm">
-          <span className="grow">Delete “{d.name}”? Other dashboards are not affected.</span>
+          <span className="grow">Delete “{d.name}”{d.widgets.length ? ` and its ${plural(d.widgets.length, "widget")}` : ""}? This cannot be undone.</span>
           <button className="btn cs-danger" onClick={p.onDelete}>
             Delete
           </button>
           <button className="btn" onClick={() => setConfirm(false)} autoFocus>
-            Keep
+            Cancel
           </button>
         </div>
       ) : (
@@ -311,7 +327,7 @@ function Card(p: { d: Dashboard; isOpen: boolean; renaming: boolean; onOpen: (e?
       {pop.at && (
         <Popover at={pop.at} onClose={pop.close} width={200} align="end">
           <button className="item" onClick={() => (pop.close(), p.onNewTab())}>
-            <ArrowSquareOut size={13} /> <span className="grow">Open in a new tab</span>
+            <ArrowSquareOut size={13} /> <span className="grow">Open in New Tab</span>
           </button>
           <button className="item" onClick={() => (pop.close(), p.onRename())}>
             <PencilSimple size={13} /> <span className="grow">Rename</span>

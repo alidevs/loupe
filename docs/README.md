@@ -1,11 +1,12 @@
 # Loupe documentation
 
-- [Features](features.md): connections, browsing, SQL, dashboards, plans, timeline, drift, activity.
+- [Features](features.md): connections, browsing, SQL, dashboards, plans, timeline, drift, sessions.
 - [How SQL runs](execution.md): Smart Run, transactions, Run Script, cancellation and unknown outcomes.
 - [Loupe MCP](mcp.md): connecting coding agents, permissions, exports and tools.
 - [Security model](security.md): what Loupe stores, where, and what it enforces.
 - [Architecture](architecture.md): how the app is put together.
 - [Development](development.md): building, dev databases and checks.
+- [Writing the interface](writing.md): voice, terms and accessibility rules for every string Loupe shows.
 - [Brand](../brand/README.md): the app icon, mark, wordmark and colours.
 
 ## Install

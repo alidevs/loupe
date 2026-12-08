@@ -3,6 +3,7 @@
 // for names and conditions; the views render those as code.
 import type { Database, Table } from "../data/model";
 import { actualTotal, elapsedMs, inclusiveMs, ms, num, reads, selfMs, type Plan, type PlanNode } from "./model";
+import { plural } from "../lib/format";
 
 export type Confidence = "high" | "medium" | "low";
 export type Tone = "fine" | "watch" | "concern" | "unknown";
@@ -26,7 +27,7 @@ export interface NodeText {
   what: string;
   whatMore?: string;
   why: string[];
-  problem: { tone: Tone; text: string };
+  problem: { tone: Tone; text: string; /** Replaces the tone's word when nothing was assessed. */ label?: string };
   check: string[];
   diagram?: Diagram;
   /** The read table's indexes, those that bear on this step's filter first. */
@@ -67,7 +68,6 @@ export interface Explanation {
 
 const ENGINE = { postgres: "PostgreSQL", mysql: "MySQL" } as const;
 const code = (s: string) => `\`${s.replace(/`/g, "")}\``;
-const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`;
 
 /** The catalog table a plan node reads, if Loupe can tell which one it is. */
 export function tableOf(plan: Plan, db: Database, n: PlanNode): Table | null {
@@ -426,7 +426,7 @@ function insights(plan: Plan, db: Database): Insight[] {
       investigate.push(`${indexed.map((x) => `${code(x.i)} starts with ${code(x.c)}`).join("; ")}, yet the table was read in full. Check whether the condition can use it as written: a function or cast on the column, a different type on either side, or an OR across columns can stop an index from being used.`);
       title += " although an index exists";
     } else investigate.push("Which columns the condition uses, and whether an index could find those rows directly.");
-    investigate.push(s ? "Whether this query runs often enough for this to matter." : "Run Analyze to see how many rows really match.");
+    investigate.push(s ? "Whether this query runs often enough for this to matter." : "Analyze… (runs the query) shows how many rows really match.");
     out.push({
       key: `scan-${rf.read.id}`,
       node: rf.read.id,
@@ -586,8 +586,8 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       check.push(`Table size: ${sizeText ?? "unknown"}.`, filter ? `The filter: ${code(filter)}. How many rows match it?` : "Whether the query really needs every row.");
       if (t && !t.indexes.length) check.push(`${code(t.name)} has no indexes.`);
       else if (!t) check.push("Which indexes the table has: this step could not be matched to a table in the catalog.");
-      check.push(plan.measured ? "Estimated against actual rows below." : "Analyze shows how many rows really match.");
-      problem = noted ?? (size != null && size < 10_000 ? { tone: "fine", text: `Not likely. The table is small: ${sizeText}. Reading it whole is normal.` } : { tone: "unknown", text: `Not necessarily. A full read is the right choice when most rows are needed or the table is small. It deserves a look when the table is large and only a few rows match${size != null ? `; this table has ${sizeText}` : ""}.` });
+      check.push(plan.measured ? "Estimated against actual rows below." : "Analyze… (runs the query) shows how many rows really match.");
+      problem = noted ?? (size != null && size < 10_000 ? { tone: "fine", text: `The table is small: ${sizeText}. Reading it whole is normal.` } : { tone: "unknown", text: `A full read is the right choice when most rows are needed or the table is small. It deserves a look when the table is large and only a few rows match${size != null ? `; this table has ${sizeText}` : ""}.` });
       break;
     }
     case "index-scan": {
@@ -607,7 +607,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
         why.push(n.strategy === "covering" ? "The index is smaller than the table and covers the query." : "The rows are wanted in this index's order (for ORDER BY or GROUP BY), which avoids a separate sort.");
       }
       check.push(`How many rows match: ${est != null ? `estimated ${num(est)}` : "unknown"}${n.act ? `, measured ${num(n.act.rows)} per execution` : ""}.`, filter ? `Whether the filter ${code(filter)} could be part of the index.` : "Whether the index columns are in the order the query uses them.");
-      problem = noted ?? { tone: "fine", text: "Usually not. Using an index to find a few rows, or to read rows already in order, is what indexes are for." };
+      problem = noted ?? { tone: "fine", text: "Using an index to find a few rows, or to read rows already in order, is what indexes are for." };
       break;
     }
     case "index-only-scan": {
@@ -616,8 +616,8 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       what = `PostgreSQL answers from the index ${I} alone, without reading rows from ${T}, because the index holds every column this step needs.`;
       whatMore = "PostgreSQL still visits the table for a row when the visibility map does not mark its page as visible to every transaction. Heap Fetches counts those visits; vacuum keeps the visibility map up to date.";
       why.push("Every column the query needs from this table is in the index.");
-      check.push(n.heapFetches != null ? `Heap Fetches: ${num(n.heapFetches)}. Close to zero is the goal.` : "Heap Fetches (shown by Analyze).");
-      problem = noted ?? { tone: "fine", text: "No. This is usually the cheapest way to read these rows." };
+      check.push(n.heapFetches != null ? `Heap Fetches: ${num(n.heapFetches)}. Close to zero is the goal.` : "Heap Fetches (reported when the query is run with Analyze…).");
+      problem = noted ?? { tone: "fine", text: "This is usually the cheapest way to read these rows." };
       break;
     }
     case "bitmap-index": {
@@ -630,7 +630,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
         if (skip) why.push(skipText(skip));
       }
       check.push(`Estimated ${num(est)} matching rows${n.act ? `, measured ${num(n.act.rows)}` : ""}.`);
-      problem = noted ?? { tone: "fine", text: "Usually not. It is one half of a bitmap scan." };
+      problem = noted ?? { tone: "fine", text: "It is one half of a bitmap scan." };
       break;
     }
     case "bitmap-heap": {
@@ -644,7 +644,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       }
       if (n.removed?.filter) check.push(`Rows removed by the filter: ${num(n.removed.filter)} per execution. The filter's columns are not in the index used.`);
       check.push(`Rows: estimated ${num(est)}${n.act ? `, measured ${num(n.act.rows)}` : ""}.`);
-      problem = noted ?? { tone: "fine", text: "Usually not." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     }
     case "bitmap-combine":
@@ -652,7 +652,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       diagram = "bitmap";
       what = `PostgreSQL combines the bitmaps of the index scans below: ${n.label === "BitmapAnd" ? "pages that every index marked" : "pages that any index marked"}.`;
       why.push("The condition uses several indexed columns, and combining their indexes is cheaper than reading the table.");
-      problem = noted ?? { tone: "fine", text: "No." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "index-lookup":
     case "unique-lookup":
@@ -668,7 +668,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       why.push(n.op === "unique-lookup" ? "The condition gives every column of a unique index, so at most one row can match." : "The condition matches the start of the index, so MySQL can go straight to the matching entries.");
       if (parentOf(plan, n)?.op === "nested-loop" && n.role === "Inner") why.push("It runs once for each row from the first input of the join above.");
       check.push(`Rows per lookup: estimated ${num(est)}${n.act ? `, measured ${num(n.act.rows)} over ${plural(n.act.loops, "loop")}` : ""}.`);
-      problem = noted ?? { tone: "fine", text: "Usually not. This is MySQL finding rows by index." };
+      problem = noted ?? { tone: "fine", text: "This is MySQL finding rows by index." };
       break;
     }
     case "nested-loop": {
@@ -684,7 +684,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       if (ir && ir.op !== "table-scan") why.push(`Each inner run is an index lookup${ir.index ? ` (${code(ir.index)})` : ""}, which is cheap per row.`);
       if (n.act && outer?.act) check.push(`Outer rows: ${num(actualTotal(outer))} measured (estimated ${num(outer.est.rows)}).`);
       check.push("Whether the inner side uses an index for the join condition.", "How the number of outer rows will grow with your data.");
-      problem = noted ?? { tone: outer?.est.rows != null && outer.est.rows < 1000 ? "fine" : "unknown", text: outer?.est.rows != null && outer.est.rows < 1000 ? `Not likely: the optimizer expects ${plural(outer.est.rows, "row")} to drive it, and nested loops suit few driving rows.` : "Not by itself. Nested loops are efficient with few driving rows and an indexed inner side; they get expensive when both sides are large." };
+      problem = noted ?? { tone: outer?.est.rows != null && outer.est.rows < 1000 ? "fine" : "unknown", text: outer?.est.rows != null && outer.est.rows < 1000 ? `The optimizer expects ${plural(outer.est.rows, "row")} to drive it, and nested loops suit few driving rows.` : "Nested loops are efficient with few driving rows and an indexed inner side; they get expensive when both sides are large." };
       break;
     }
     case "hash-join": {
@@ -697,11 +697,11 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       const probeRead = probe ? readWithFilter(probe)?.read : undefined;
       what = `${E} builds an in-memory hash table from ${buildRead?.table ? code(nameOf(plan, db, buildRead)) : "the rows of one input"}, keyed on the join columns. Then it takes each row ${probeRead?.table ? `of ${code(nameOf(plan, db, probeRead))}` : "from its other input"} and looks it up in that table${cond ? `, matching ${code(cond)}` : ""}.`;
       whatMore = pg
-        ? "Building costs memory (`work_mem` × `hash_mem_multiplier`). If the table does not fit, PostgreSQL splits it into batches on disk (Hash Batches > 1 after Analyze)."
+        ? "Building costs memory (`work_mem` × `hash_mem_multiplier`). If the table does not fit, PostgreSQL splits it into batches on disk (Hash Batches above 1 in a measured plan)."
         : "If the build input does not fit in `join_buffer_size`, MySQL writes both inputs to chunk files on disk. EXPLAIN ANALYZE does not report whether that happened.";
       why.push("An equality join over inputs where looking up rows one at a time would cost more than building a table once.");
       check.push(`Build side rows: estimated ${num(build?.est.rows)}${build?.act ? `, measured ${num(actualTotal(build))}` : ""}. The smaller input should be the one built.`);
-      problem = noted ?? { tone: "fine", text: "Usually not. Hash joins suit large, unsorted inputs joined on equality." };
+      problem = noted ?? { tone: "fine", text: "Hash joins suit large, unsorted inputs joined on equality." };
       break;
     }
     case "merge-join":
@@ -710,7 +710,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       what = `PostgreSQL reads both inputs sorted on the join key and walks them side by side, pairing rows with equal keys${detail(n, "Merge Cond") ? ` (${code(detail(n, "Merge Cond")!)})` : ""}.`;
       why.push("Both inputs are already in key order (often from indexes), or are large enough that sorting them beats hashing.");
       check.push("Whether the inputs below are Sort operations: sorting large inputs is where a merge join's cost goes.");
-      problem = noted ?? { tone: "fine", text: "Usually not." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "hash":
       title = "Hash (build side)";
@@ -718,7 +718,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       what = `${E} builds the in-memory hash table for the hash join above from the rows below.`;
       if (n.hash) check.push(`Batches: ${num(n.hash.batches)}${n.hash.kb != null ? `, peak memory ${num(n.hash.kb)} kB` : ""}.`);
       why.push("It is the build half of the hash join above.");
-      problem = noted ?? { tone: "fine", text: n.hash?.batches === 1 ? "No: it fit in memory (one batch)." : "Not by itself." };
+      problem = noted ?? { tone: "fine", text: n.hash?.batches === 1 ? "It fit in memory (one batch)." : "" };
       break;
     case "sort":
     case "incremental-sort": {
@@ -739,12 +739,12 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       problem =
         noted ??
         (n.sort && !n.sort.disk && n.sort.method
-          ? { tone: "fine", text: `No: it fit in memory (${n.sort.method}${n.sort.kb != null ? `, ${num(n.sort.kb)} kB` : ""}).` }
+          ? { tone: "fine", text: `It fit in memory (${n.sort.method}${n.sort.kb != null ? `, ${num(n.sort.kb)} kB` : ""}).` }
           : inRows == null
             ? { tone: "unknown", text: "The plan does not say how many rows reach the sort. Sorting a few thousand rows in memory is quick; very large sorts can spill to disk." }
             : inRows < 100_000
-              ? { tone: "fine", text: `Not likely: sorting ${input?.act ? "" : "about "}${plural(inRows, "row")} is quick.` }
-              : { tone: "unknown", text: `It depends on memory: ${plural(inRows, "row")} may not fit, and a sort that spills to disk is much slower.` });
+              ? { tone: "fine", text: `Sorting ${input?.act ? "" : "about "}${plural(inRows, "row")} is quick.` }
+              : { tone: "unknown", text: `${plural(inRows, "row")} may not fit in memory, and a sort that spills to disk is much slower.` });
       break;
     }
     case "aggregate": {
@@ -764,7 +764,7 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       whatMore = s === "temporary table" ? "The temporary table lives in memory and moves to disk if it grows past MySQL's limit for internal temporary tables." : s === "hashed" ? "The hash table needs memory for every group at once; when it would exceed `work_mem` × `hash_mem_multiplier`, PostgreSQL spills groups to disk." : undefined;
       why.push("The query uses GROUP BY, DISTINCT or aggregate functions.");
       check.push(`Groups: estimated ${num(est)}${n.act ? `, measured ${num(actualTotal(n))}` : ""}.`);
-      problem = noted ?? { tone: "fine", text: "Not by itself: it does the work the query asks for." };
+      problem = noted ?? { tone: "fine", text: "It does the work the query asks for." };
       break;
     }
     case "window":
@@ -772,12 +772,12 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       diagram = "aggregate";
       what = `${E} computes window functions (OVER …) for each row, using the rows around it in its partition.`;
       why.push("The query uses window functions.");
-      problem = noted ?? { tone: "fine", text: "Not by itself." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "unique":
       what = `${E} removes duplicate rows from sorted input.`;
       why.push("The query uses DISTINCT, UNION or a set operation.");
-      problem = noted ?? { tone: "fine", text: "Not by itself." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "limit":
       title = `Limit${detail(n, "Limit") ? `: ${detail(n, "Limit")}` : ""}`;
@@ -785,64 +785,64 @@ function nodeText(plan: Plan, db: Database, n: PlanNode, found: Insight[]): Node
       what = `${E} stops asking for rows once it has ${detail(n, "Limit") ? code(detail(n, "Limit")!) : "as many as the LIMIT allows"}.`;
       whatMore = "Operations below can stop early too, unless one of them (a sort, a hash, an aggregate) has to see every row first.";
       why.push("The query has a LIMIT.");
-      problem = noted ?? { tone: "fine", text: "No." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "filter":
       title = "Filter";
       what = `MySQL keeps only the rows that satisfy ${code(filterOf(n) ?? "the condition")} and passes them up. MySQL shows a filter as its own step; PostgreSQL attaches filters to the operation that reads.`;
       why.push("Part of the WHERE (or ON) condition could not be answered by an index, so it is checked row by row.");
       check.push(`Rows kept: estimated ${num(est)}${n.act ? `, measured ${num(actualTotal(n))}` : ""}${n.children[0] ? ` of ${n.children[0].act ? `${num(actualTotal(n.children[0]))} read` : `${num(n.children[0].est.rows)} expected`}` : ""}.`);
-      problem = noted ?? { tone: "fine", text: "Not by itself; see the read below it." };
+      problem = noted ?? { tone: "fine", text: "See the read below it." };
       break;
     case "materialize":
       diagram = "store";
       what = pg ? "PostgreSQL stores the rows from below in memory (spilling to disk if large) so the operation above can read them again without repeating the work." : `MySQL runs the part below once and stores its rows in a temporary table${detail(n, "CTE") ? ` (the CTE ${code(detail(n, "CTE")!)})` : ""}, so they can be read from there.`;
       why.push(pg ? "Usually the inner side of a nested loop, which would otherwise redo this work for every outer row." : "A derived table, CTE or subquery is used as a table.");
-      problem = noted ?? { tone: "fine", text: "Usually not: it avoids repeated work." };
+      problem = noted ?? { tone: "fine", text: "It avoids repeated work." };
       break;
     case "memoize":
       diagram = "store";
       what = "PostgreSQL caches the inner side's results per key value, so repeated keys from the outer side are answered from the cache instead of running the lookup again.";
       why.push("The planner expects the outer side to repeat the same key values.");
-      problem = noted ?? { tone: "fine", text: "No: it saves repeated lookups." };
+      problem = noted ?? { tone: "fine", text: "It saves repeated lookups." };
       break;
     case "temp-scan":
       title = "Read back the temporary table";
       what = "MySQL reads the rows of the internal temporary table that the step below filled (for example the groups of an aggregation).";
       why.push("The step below collected its results in a temporary table.");
-      problem = noted ?? { tone: "fine", text: "No." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "derived-scan":
       title = `${n.label}${detail(n, "CTE Name", "Function Name") ? ` ${detail(n, "CTE Name", "Function Name")}` : n.alias ? ` ${n.alias}` : ""}`;
       what = `PostgreSQL reads rows produced inside the query (${n.label.replace(" Scan", "").toLowerCase()}) rather than from a table.`;
       why.push("The query reads from a CTE, subquery, function or VALUES list.");
-      problem = noted ?? { tone: "fine", text: "Not by itself." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "gather":
       title = n.label;
       what = `PostgreSQL runs the part below in ${n.workers?.planned != null ? `${n.workers.planned} parallel worker${n.workers.planned === 1 ? "" : "s"}` : "parallel workers"} plus itself, and collects their rows${n.label === "Gather Merge" ? ", keeping them in order" : ""}.`;
       why.push("The planner expects enough work below for parallel processes to finish sooner.");
-      problem = noted ?? { tone: "fine", text: "No." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "append":
       what = `${E} returns the rows of each input in turn: the parts of a UNION ALL, or the partitions of a partitioned table.`;
       why.push("The query combines several inputs.");
-      problem = noted ?? { tone: "fine", text: "No." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     case "modify":
       what = `${n.label}: PostgreSQL would change the rows found below. Explain only plans it; nothing was changed.`;
       why.push("The statement changes data.");
-      problem = noted ?? { tone: "unknown", text: "See the operations below, which find the rows to change." };
+      problem = noted ?? { tone: "unknown", label: "Not assessed", text: "See the operations below, which find the rows to change." };
       break;
     case "result":
       what = n.label === "Stream results" ? "MySQL passes rows up as they arrive, without storing them." : `${E} produces rows without reading a table here (constants, or a step that needs no input).`;
       why.push("Part of how the engine assembles the result.");
-      problem = noted ?? { tone: "fine", text: "No." };
+      problem = noted ?? { tone: "fine", text: "" };
       break;
     default:
       what = `${E} runs ${code(n.label)}${n.details[0] ? `: ${code(n.details[0].text)}` : ""}. There is no plain-English description for this operation yet; the raw details below show what ${E} reported.`;
       why.push("See the engine's documentation for this operation.");
-      problem = noted ?? { tone: "unknown", text: "No assessment is available for this operation." };
+      problem = noted ?? { tone: "unknown", label: "Not assessed", text: "No assessment is available for this operation." };
   }
   if (n.act?.never) problem = { tone: "fine", text: "It never ran: an operation above did not need its rows." };
   return { title, what, whatMore, why, problem, check, diagram, indexes };
@@ -983,8 +983,8 @@ function summary(plan: Plan, db: Database, found: Insight[]): string[] {
   const out = [flow || `${E} reported a single ${code(plan.root.label)} operation.`];
   const top = found.filter((x) => x.confidence !== "low").slice(0, 2);
   if (top.length) out.push(`Worth investigating: ${top.map((x) => x.title).join("; ")}. Each insight below lists the evidence.`);
-  else if (found.length) out.push(`Nothing clearly stands out. Confidence is low for ${found.length === 1 ? "the signal" : "the signals"} below${plan.measured ? "" : "; Analyze would measure what really happens"}.`);
-  else out.push(plan.measured ? "Nothing in the measured plan stands out: estimates were close and no step dominated in a way that suggests a problem." : "Nothing in the estimated plan stands out. Estimates can be wrong; Analyze measures what really happens.");
+  else if (found.length) out.push(`Nothing clearly stands out. Confidence is low for ${found.length === 1 ? "the signal" : "the signals"} below${plan.measured ? "" : "; Analyze… (runs the query) would measure what really happens"}.`);
+  else out.push(plan.measured ? "Nothing in the measured plan stands out: estimates were close and no step dominated in a way that suggests a problem." : "Nothing in the estimated plan stands out. Estimates can be wrong. Analyze… runs the query to measure what really happens.");
   if (!plan.measured) out.push("This is the optimizer's estimated plan: nothing ran. Row counts and costs are predictions.");
   return out;
 }

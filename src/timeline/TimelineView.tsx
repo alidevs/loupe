@@ -32,7 +32,7 @@ import { api } from "../data/api";
 import { tableById, keyValues, shortId, type Database, type Table } from "../data/model";
 import { useSettings, type Settings } from "../data/settings";
 import { copy, useDb, useLoc, useStore, type Filter } from "../store";
-import { grouped, timeParts } from "../lib/format";
+import { duration, grouped, plural, timeParts } from "../lib/format";
 import { EngineMark } from "../shell/Titlebar";
 import { CatalogState } from "../shell/Sidebar";
 import { Popover, usePop } from "../ui/Popover";
@@ -65,7 +65,7 @@ import {
   SORT_CAP,
   matchedOf,
 } from "./discover";
-import { cancel, ensure, explore, more, resume, retry, start, timelineKey, totals, useTimelines, type Fetcher, type Timeline } from "./run";
+import { cancel, ensure, explore, more, resume, retry, RETRY_MS, start, timelineKey, totals, useTimelines, type Fetcher, type Timeline } from "./run";
 import { requested } from "./open";
 import "../styles/timeline.css";
 
@@ -121,8 +121,6 @@ function clockOf(e: TEvent, tz: Settings["timeZone"], noZone: string | null): { 
   return { date: longDay(`${w.y}-${pad(w.mo)}-${pad(w.d)}`), time: `${pad(w.h)}:${pad(w.mi)}:${pad(w.s)}`, frac, label: `as ${zoneName(noZone)}` };
 }
 
-const WEEKDAY = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const weekday = (day: string) => WEEKDAY[new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10))).getUTCDay()];
 const dayNum = (day: string) => Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)) / 86_400_000;
 function span(days: number) {
   if (days < 1) return "one day";
@@ -268,7 +266,7 @@ function Loaded({ db, t, pk }: { db: Database; t: Table; pk: string }) {
   if (!tl) return null;
   if (tl.status === "idle")
     return (
-      <Empty title={`Timeline of ${t.name} ${shortId(pk)}`} text="Reconstructs this record's journey from the rows that point at it, using foreign keys and timestamp columns. Read-only, bounded and cancellable.">
+      <Empty title={`Timeline of ${t.name} ${shortId(pk)}`} text="Reconstructs this record's timeline from the rows that point at it, using foreign keys and timestamp columns. Read-only, bounded and cancellable.">
         <button className="btn primary" onClick={() => void start(key, db, t, fetcher)}>
           <PathIcon size={13} /> Reconstruct timeline
         </button>
@@ -332,7 +330,7 @@ function Board({ tl, db, t, ui, setUi, tz, fetcher, canceller }: BoardProps) {
         <div className="banner bad" role="alert">
           <WarningCircle size={14} weight="fill" />
           <span className="banner-text">
-            <b>The record could not be read.</b> {tl.error.message}
+            <b>Could not read the record.</b> {tl.error.message}
           </span>
         </div>
       )}
@@ -342,7 +340,7 @@ function Board({ tl, db, t, ui, setUi, tz, fetcher, canceller }: BoardProps) {
             <div className={`et-sum${ui.summary ? "" : " closed"}`}>
               <button className="et-sum-h" onClick={() => setUi({ summary: !ui.summary })} aria-expanded={ui.summary}>
                 {ui.summary ? <CaretDown size={10} weight="bold" /> : <CaretRight size={10} weight="bold" />}
-                <span className="label">Journey summary</span>
+                <span className="label">Timeline summary</span>
                 {running && <span className="dim">· still reading</span>}
               </button>
               {ui.summary && (
@@ -460,7 +458,7 @@ function CoverageBar({ tl, report, onDetails, onResume }: { tl: Timeline; report
           Reading <span className="mono">{cur ? stepLabel(cur) : "…"}</span>
         </span>
         <span className="dim">
-          {done} of {planned.length} paths · {grouped(totals(tl).rows)} rows
+          {done} of {plural(planned.length, "path")} · {plural(totals(tl).rows, "row")}
         </span>
         <span className="et-bar" aria-hidden>
           <i style={{ width: `${planned.length ? (done / planned.length) * 100 : 0}%` }} />
@@ -475,13 +473,13 @@ function CoverageBar({ tl, report, onDetails, onResume }: { tl: Timeline; report
       <span className="et-cov-t">
         {partial ? (
           <>
-            <b>{tl.status === "cancelled" ? "Cancelled: partial journey." : "Partial coverage."}</b> {report.gaps[0]}
+            <b>{tl.status === "cancelled" ? "Canceled. Partial coverage." : "Partial coverage."}</b> {report.gaps[0]}
             {report.gaps.length > 1 && <span className="dim"> · {report.gaps.length - 1} more</span>}
           </>
         ) : (
           <>
-            <b>Complete</b> for the {planned.length} relationship paths explored
-            {report.optional > 0 && <span className="dim"> · {report.optional} optional paths not explored</span>}
+            <b>Complete</b> for {plural(planned.length, "relationship path")} explored
+            {report.optional > 0 && <span className="dim"> · {plural(report.optional, "optional path")} not explored</span>}
           </>
         )}
       </span>
@@ -575,14 +573,14 @@ function Filters({ ui, setUi, all, db }: { ui: Ui; setUi: (p: Partial<Ui>) => vo
           </span>
         </label>
         <div className="seg et-depth" role="radiogroup" aria-label="Relationship depth">
-          {([[0, "Record"], [1, "Direct"], [2, "2 steps"], [9, "All"]] as const).map(([d, label]) => (
+          {([[0, "Record"], [1, "Direct"], [2, "2 levels"], [9, "All"]] as const).map(([d, label]) => (
             <button key={d} role="radio" aria-checked={ui.depth === d} className={ui.depth === d ? "on" : ""} onClick={() => setUi({ depth: d })} data-tip={d === 0 ? "Only the selected record's own times" : d === 9 ? "Every depth explored" : `Records at most ${d} relationship${d > 1 ? "s" : ""} away`}>
               {label}
             </button>
           ))}
         </div>
         {sharedN > 0 && (
-          <label className="et-toggle" data-tip="Records the selected one references (its organization, an application's program) and the far side of junction rows. Context, not part of its own journey.">
+          <label className="et-toggle" data-tip="Records the selected one references (its organization, an application's program) and the far side of junction rows. Context, not part of its own timeline.">
             <input type="checkbox" checked={ui.shared} onChange={(e) => setUi({ shared: e.target.checked })} />
             Shared records <span className="dim">{sharedN}</span>
           </label>
@@ -614,7 +612,7 @@ function ZoneChoice({ ui, setUi, all }: { ui: Ui; setUi: (p: Partial<Ui>) => voi
     <>
       <button className={`btn outline et-zone-btn${ui.noZone ? " on" : ""}`} onClick={pop.open} aria-haspopup="true" data-tip="Times stored without a time zone: how they are placed">
         {unsure > 0 && !ui.noZone && <span className="et-approx">≈</span>}
-        {ui.noZone ? `No-zone times as ${zoneName(ui.noZone)}` : "No-zone times"}
+        {ui.noZone ? `Zoneless times read as ${zoneName(ui.noZone)}` : "Times without a zone"}
         <CaretDown size={10} />
       </button>
       {pop.at && (
@@ -779,7 +777,7 @@ function DayRow({ it, style }: { it: Extract<Item, { k: "day" }>; style: React.C
   return (
     <div className="et-day" style={style} role="presentation">
       <span className="et-day-d">
-        {weekday(it.day)}, {longDay(it.day)}
+        {longDay(it.day, true, true)}
       </span>
       {gap && <span className="et-day-gap">{gap}</span>}
       {it.unsure > 0 && (
@@ -984,7 +982,7 @@ function EventPanel({ e, tl, all, rootName, tz, pick, setUi }: { e: TEvent; tl: 
 
       <section className="et-p-sec">
         <div className="label">Stored value</div>
-        <button className="et-raw mono" onClick={() => copy(e.raw, "Copied the stored value")} data-tip="Copy">
+        <button className="et-raw mono" onClick={() => copy(e.raw, "Copied stored value")} aria-label={`Copy stored value ${e.raw}`} data-tip="Copy">
           {e.raw}
         </button>
         {interpretation(e, tz, col?.type ?? "", noZone).map((x) => (
@@ -1063,7 +1061,7 @@ function EventPanel({ e, tl, all, rootName, tz, pick, setUi }: { e: TEvent; tl: 
             </ol>
             <div className="et-path-text">
               <code className="selectable">{text}</code>
-              <button className="btn icon" onClick={() => copy(text, "Copied the relationship path")} data-tip="Copy path">
+              <button className="btn icon" onClick={() => copy(text, "Copied relationship path")} aria-label="Copy relationship path" data-tip="Copy path">
                 <Copy size={12} />
               </button>
             </div>
@@ -1171,12 +1169,12 @@ function CoveragePanel({ tl, db, t, report, attributes, unplaced, fetcher }: { t
                   {s.error?.message}
                   {s.status !== "denied" && (
                     <button className="btn outline" disabled={busy} onClick={() => void retry(tl.key, db, fetcher, s.id)}>
-                      Try again with 20 s
+                      Try again with a {duration(RETRY_MS)} limit
                     </button>
                   )}
                 </span>
               )}
-              {s.dropped > 0 && <span className="et-step-x">{s.dropped} source keys left out (a step matches at most {KEYS_PER_QUERY * 4}).</span>}
+              {s.dropped > 0 && <span className="et-step-x">{plural(s.dropped, "source record")} skipped (a path matches at most {grouped(KEYS_PER_QUERY * 4)} per run).</span>}
               {s.missing > 0 && <span className="et-step-x">{s.missing} referenced {s.missing === 1 ? "record was" : "records were"} not found: an orphaned value, or a row this account cannot see.</span>}
             </li>
           ))}

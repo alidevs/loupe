@@ -4,7 +4,7 @@ import type { ConnConfig, DbError, ExportSource } from "../data/api";
 import type { Table } from "../data/model";
 import { shortId, tableById } from "../data/model";
 import { useDb, useLoc, useStore } from "../store";
-import { bytes, count, grouped } from "../lib/format";
+import { bytes, count, grouped, plural, took } from "../lib/format";
 import { Grid, SkeletonRows, dataColumns, skeletonCount } from "./Grid";
 import { ExportMenu } from "./ExportMenu";
 import { CellEditorHost, useEditVersion } from "./edit";
@@ -35,14 +35,15 @@ function ColumnsMenu({ t, gridKey }: { t: Table; gridKey: string }) {
     <>
       <button className={`btn ${h.length ? "on" : ""}`} onClick={pop.open} data-tip="Show or hide columns">
         <Columns size={13} />
-        {h.length ? `${t.columns.length - h.length}/${t.columns.length}` : "Columns"}
+        {h.length ? `${t.columns.length - h.length} of ${t.columns.length} columns` : "Columns"}
       </button>
       {pop.at && (
         <Popover at={pop.at} onClose={pop.close} align="end" width={240}>
+          <div role="menu" aria-label="Columns">
           {t.columns.map((c) => {
             const on = !h.includes(c.name);
             return (
-              <button key={c.name} className="item" disabled={c.pk} onClick={() => set({ hidden: { ...hidden, [gridKey]: on ? [...h, c.name] : h.filter((x) => x !== c.name) } })}>
+              <button key={c.name} role="menuitemcheckbox" aria-checked={on} className="item" disabled={c.pk} data-tip={c.pk ? "Primary key columns stay visible" : undefined} onClick={() => set({ hidden: { ...hidden, [gridKey]: on ? [...h, c.name] : h.filter((x) => x !== c.name) } })}>
                 <span style={{ width: 14, display: "grid" }}>{on && <Check size={12} weight="bold" color="var(--accent-mark)" />}</span>
                 <KindIcon kind={c.kind} />
                 <span className="grow mono" style={{ color: on ? "var(--fg)" : "var(--fg-3)" }}>
@@ -52,9 +53,10 @@ function ColumnsMenu({ t, gridKey }: { t: Table; gridKey: string }) {
             );
           })}
           <hr />
-          <button className="item" onClick={() => set({ hidden: { ...hidden, [gridKey]: [] } })}>
-            <span className="grow">Show all</span>
+          <button role="menuitem" className="item" onClick={() => set({ hidden: { ...hidden, [gridKey]: [] } })}>
+            <span className="grow">Show All</span>
           </button>
+          </div>
         </Popover>
       )}
     </>
@@ -72,7 +74,7 @@ export function BrowseView() {
     return (
       <div className="browse-none">
         <div className="label">{db.name}</div>
-        {db.failed ? <CatalogState db={db} conn={conn.id} /> : <p>{db.tables.length ? "Choose a table on the left." : `${db.name} has no tables or views this user can see.`}</p>}
+        {db.failed ? <CatalogState db={db} conn={conn.id} /> : <p>{db.tables.length ? "Choose a table on the left." : `${db.name} has no tables or views this account can see.`}</p>}
       </div>
     );
   }
@@ -167,7 +169,7 @@ function RowsUnavailable({ error, conn, lost, onRetry }: { error: DbError; conn:
         <p>{title}</p>
         {detail && <p className="detail">{detail}</p>}
         <button className="btn primary" disabled={connecting} onClick={lost ? () => void connectTab(conn.id) : onRetry}>
-          {lost ? (connecting ? "Reconnecting…" : "Reconnect") : "Retry"}
+          {lost ? (connecting ? "Reconnecting…" : "Reconnect") : "Try again"}
         </button>
       </div>
     </div>
@@ -273,17 +275,17 @@ function TableBrowser({ t }: { t: Table }) {
   const unavailable = !page.rows.length && !page.loading && page.error;
   const footer = offline ? null : page.error ? (
     <div className="grid-state err">
-      <b>{page.error.kind === "timeout" ? "The server did not answer in time." : page.error.kind === "cancelled" ? "Loading was cancelled." : page.error.message}</b>
+      <b>{page.error.kind === "timeout" ? "The server did not answer in time." : page.error.kind === "cancelled" ? "Loading was canceled." : page.error.message}</b>
       {page.error.code && <span className="mono dim"> {page.error.code}</span>}
       {page.error.detail && <div className="dim">{page.error.detail}</div>}
       <button className="btn outline" onClick={page.retry}>
-        <ArrowClockwise size={12} /> Retry
+        <ArrowClockwise size={12} /> Try again
       </button>
     </div>
   ) : page.loading && !page.refreshing && page.rows.length ? (
     <div className="grid-state">Loading more rows…</div>
   ) : page.capped ? (
-    <div className="grid-state">{grouped(MAX_LOADED)} rows loaded, the most kept for one table. Add a filter or sort to reach the rest.</div>
+    <div className="grid-state">{grouped(MAX_LOADED)} rows loaded, the most Loupe keeps for one table. Add a filter to reach the rest.</div>
   ) : null;
 
   return (
@@ -299,7 +301,7 @@ function TableBrowser({ t }: { t: Table }) {
             <div className="thead-meta">
               {t.estimate != null && (
                 <span data-tip="Planner estimate from the server's statistics, not a count">
-                  <b>≈{count(t.estimate)}</b> rows
+                  <b>≈{count(t.estimate)}</b> {t.estimate === 1 ? "row" : "rows"}
                 </span>
               )}
               {/* Last: a size read after the page opened joins the line without moving what is already on it. */}
@@ -348,7 +350,7 @@ function TableBrowser({ t }: { t: Table }) {
               )}
               <label className="field find">
                 <MagnifyingGlass size={12} weight="bold" />
-                <input placeholder={`Find in ${grouped(page.rows.length)} loaded rows`} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), (e.target as HTMLInputElement).blur())} />
+                <input placeholder={`Find in ${plural(page.rows.length, "loaded row")}`} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), (e.target as HTMLInputElement).blur())} />
               </label>
               <button className={`btn icon reload${page.refreshing ? " busy" : ""}`} onClick={page.reload} disabled={offline} data-tip={page.refreshing ? "Reloading the rows…" : "Reload rows"} aria-label="Reload rows">
                 <ArrowClockwise size={13} />
@@ -378,7 +380,7 @@ function TableBrowser({ t }: { t: Table }) {
                 loading={page.loading && !page.rows.length}
                 refreshing={page.refreshing}
                 scrollKey={JSON.stringify([s, w])}
-                empty={page.loading || page.error ? "" : q ? "No loaded rows match the quick find." : filtered ? "No rows match these filters." : "This table is empty."}
+                empty={page.loading || page.error ? "" : q ? "No loaded rows contain that text." : filtered ? "No rows match this filter." : "This table is empty."}
               />
             )}
             <StatusSlot slot="context">
@@ -410,7 +412,7 @@ function TableBrowser({ t }: { t: Table }) {
                 <span className="st-item">
                   {exact.value != null ? (
                     <>
-                      <b>{grouped(exact.value)}</b> {filtered ? "match" : "in table"}, exact
+                      <b>{grouped(exact.value)}</b>{plural(exact.value, filtered ? "matching row" : "row in table", filtered ? "matching rows" : "rows in table").slice(grouped(exact.value).length)} (exact)
                     </>
                   ) : exact.busy ? (
                     <>
@@ -428,7 +430,7 @@ function TableBrowser({ t }: { t: Table }) {
               )}
               {page.ms != null && (
                 <span className="st-item" data-tip="How long the server took for the last page of rows">
-                  {page.ms} ms
+                  {took(page.ms)}
                 </span>
               )}
             </StatusSlot>

@@ -21,6 +21,13 @@ export function openMenu(where: { clientX: number; clientY: number } | Element, 
 
 export const closeMenu = () => useMenu.setState(null, true);
 
+/** The keyboard's way to a right-click menu: the Menu key or ⇧F10 on a focused element opens it under that element. */
+export function menuKey(e: React.KeyboardEvent, open: (under: Element) => void) {
+  if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+  e.preventDefault();
+  open(e.currentTarget);
+}
+
 const actionable = (i: MenuItem): i is Extract<MenuItem, { action: () => void }> => typeof i === "object" && "action" in i && !i.disabled;
 
 /** Mounted once (App). */

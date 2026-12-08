@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, isDbError, type AiClient, type AiLiveQuery, type AiLiveSession, type AiState, type DbError } from "./api";
+import { plural } from "../lib/format";
 
 interface Ai {
   state: AiState | null;
@@ -84,8 +85,8 @@ export function useAiWatch() {
 }
 
 /** The service in a few words: whether it runs and how many agents are connected. */
-export function serviceLine(s: AiState): { text: string; tone: "on" | "idle" | "bad" } {
+export function serviceLine(s: AiState): { text: string; tone: "on" | "idle" | "bad"; detail?: string } {
   if (!s.enabled) return { text: "Off", tone: "idle" };
-  if (!s.running) return { text: "On, but not running", tone: "bad" };
-  return { text: `Running · ${s.sessions === 0 ? "no agents connected" : `${s.sessions} ${s.sessions === 1 ? "agent" : "agents"} connected`}`, tone: "on" };
+  if (!s.running) return { text: "On, but agents cannot connect", tone: "bad", detail: "Loupe is not listening for agents. Turn Loupe MCP off and on again." };
+  return { text: `Running · ${s.sessions === 0 ? "no agents connected" : `${plural(s.sessions, "agent")} connected`}`, tone: "on" };
 }

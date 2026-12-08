@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ArrowCounterClockwise, CircleNotch, X } from "@phosphor-icons/react";
 import { api, requestId, type DbError, type Explored, type Freq } from "../data/api";
 import type { Column, Row, Table } from "../data/model";
-import { count, grouped } from "../lib/format";
+import { count, grouped, plural, took } from "../lib/format";
 import { literal, quoteIdent, valueLiteral } from "../sql/dialect";
 import { useDb, useStore } from "../store";
 import { KindIcon, Null, tone } from "../ui/Value";
@@ -116,9 +116,9 @@ export function Explorer({ t, column, onClose }: { t: Table; column: string; onC
         {state.error ? (
           <div className="xp-msg bad">
             <b>{state.error.kind === "timeout" ? "The server did not answer in time." : state.error.message}</b>
-            {state.error.kind === "timeout" && <span> Read a sample, or narrow the filter.</span>}
+            {state.error.kind === "timeout" && <span>{all ? " Read the first rows instead, or narrow the filter." : " Narrow the filter."}</span>}
             <button className="btn outline" onClick={() => (all ? setAll(false) : setAgain((n) => n + 1))}>
-              {all ? "Read a sample" : "Retry"}
+              {all ? "Read first rows" : "Try again"}
             </button>
           </div>
         ) : !d ? (
@@ -156,7 +156,7 @@ export function ResultExplorer({ table, column, rows, total, capped, steps, onPi
           <span className="xp-badge loaded" data-tip="Worked out from the rows this query returned, in memory. No statement was run.">
             Loaded results
           </span>
-          <span className="xp-scope-t" data-tip={`Worked out in ${d.ms} ms`}>
+          <span className="xp-scope-t" data-tip={`Worked out in ${took(d.ms)}`}>
             <b>{grouped(d.rows)}</b> {filtered ? <>of {grouped(total)} </> : ""}
             {d.rows === 1 && !filtered ? "row" : "rows"} analyzed
           </span>
@@ -252,7 +252,7 @@ function Scope({ d, all, busy, filtered, estimate, onReadAll, onSample }: { d: E
         <span className="xp-badge exact">Exact</span>
         <span className="xp-scope-t">Reading every {filtered ? "matching " : ""}row…</span>
         <span className="grow" />
-        <button className="link" onClick={onSample} data-tip="Stop the full read and go back to the sample">
+        <button className="link" onClick={onSample} data-tip="Stop the full read and go back to the first rows">
           Cancel
         </button>
       </div>
@@ -260,10 +260,10 @@ function Scope({ d, all, busy, filtered, estimate, onReadAll, onSample }: { d: E
   return (
     <>
       <div className="xp-scope">
-        {d.sampled ? <span className="xp-badge sample">Sample</span> : <span className="xp-badge exact" data-tip={`Every ${filtered ? "matching " : ""}row was read`}>Exact</span>}
-        <span className="xp-scope-t" data-tip={`Read in ${d.ms} ms`}>
-          {d.sampled ? "first " : "all "}
-          <b>{grouped(d.rows)}</b> {filtered ? "matching" : "rows"}
+        {d.sampled ? <span className="xp-badge sample">First {grouped(d.rows)}</span> : <span className="xp-badge exact" data-tip={`Every ${filtered ? "matching " : ""}row was read`}>Exact</span>}
+        <span className="xp-scope-t" data-tip={`Read in ${took(d.ms)}`}>
+          {d.sampled ? "" : "all "}
+          <b>{grouped(d.rows)}</b>{filtered ? " matching" : ""}{plural(d.rows, "row").slice(grouped(d.rows).length)}
           {d.sampled && !filtered && estimate != null && estimate > d.rows && <span className="dim"> of ≈{count(estimate)}</span>}
         </span>
         <span className="grow" />
@@ -273,7 +273,7 @@ function Scope({ d, all, busy, filtered, estimate, onReadAll, onSample }: { d: E
           </button>
         ) : all ? (
           <button className="link" onClick={onSample}>
-            Use sample
+            Read first rows
           </button>
         ) : null}
       </div>
@@ -289,21 +289,21 @@ function Scope({ d, all, busy, filtered, estimate, onReadAll, onSample }: { d: E
 /** Production: a full read is asked for twice. What is known about its size is said; nothing is counted to say it. */
 function ConfirmAll({ filtered, estimate, onYes, onNo }: { filtered: boolean; estimate: number | null; onYes: () => void; onNo: () => void }) {
   return (
-    <div className="xp-confirm" role="alertdialog" aria-label="Read all rows on Production?" onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onNo())}>
+    <div className="xp-confirm" role="alertdialog" aria-label={`Read every ${filtered ? "matching " : ""}row on Production?`} onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onNo())}>
       <b>Read every {filtered ? "matching " : ""}row on Production?</b>
       <p>
         This may scan the entire {filtered ? "matching dataset" : "table"} instead of its first rows, and can slow the database for everyone using it. It stops after Production's 30-second limit, and you can cancel it.
       </p>
       <p className="dim">
         {!filtered && estimate != null
-          ? `About ${grouped(estimate)} rows, by the server's planner estimate.`
+          ? `About ${plural(estimate, "row")}, by the server's planner estimate.`
           : filtered
             ? "How many rows match is not known: nothing was counted."
             : "The table's size is not known: nothing was counted."}
       </p>
       <div className="xp-confirm-acts">
         <button className="btn" onClick={onNo} autoFocus>
-          Keep the sample
+          Keep the first rows
         </button>
         <button className="btn primary xp-go" onClick={onYes}>
           Read all rows
@@ -329,10 +329,10 @@ function Facts({ d, col }: { d: Explored; col: Column }) {
   return (
     // Two facts side by side, four as a square, five as three over two.
     <section className="xp-facts" style={{ gridTemplateColumns: `repeat(${{ number: 3, time: 2 }[d.shape as string] ?? 2}, minmax(0, 1fr))` }}>
-      <Fact label="NULL" tip={`${grouped(d.nulls)} of ${grouped(d.rows)} rows read`}>
+      <Fact label="NULL" tip={`${grouped(d.nulls)} of ${plural(d.rows, "row")} read`}>
         {grouped(d.nulls)} <span className="dim">{pctText(d.nulls, d.rows)}</span>
       </Fact>
-      <Fact label="Distinct" tip={`Distinct values among the ${grouped(present)} non-NULL values read`}>
+      <Fact label="Distinct" tip={`Distinct values among the ${plural(present, "non-NULL value")} read`}>
         {grouped(d.distinct)} {present > 0 && d.distinct === present && <span className="dim">all unique</span>}
       </Fact>
       {d.shape === "number" && (
@@ -371,7 +371,7 @@ function Histogram({ d, onPick }: { d: Explored; onPick: (lo: string, hi: string
       </div>
       <div className="xp-hist" role="list">
         {d.bins.map((b, i) => (
-          <button key={i} role="listitem" style={{ height: `${8 + (b.n / max) * 92}%` }} data-tip={`${b.lo === b.hi ? b.lo : `${b.lo} – ${b.hi}`}\n${grouped(b.n)} rows · ${pctText(b.n, of)}\nClick to filter to this range`} onClick={() => onPick(b.lo, b.hi)} aria-label={`${b.lo} to ${b.hi}: ${b.n} rows`} />
+          <button key={i} role="listitem" style={{ height: `${8 + (b.n / max) * 92}%` }} data-tip={`${b.lo === b.hi ? b.lo : `${b.lo} – ${b.hi}`}\n${plural(b.n, "row")} · ${pctText(b.n, of)}\nClick to filter to this range`} onClick={() => onPick(b.lo, b.hi)} aria-label={`${b.lo === b.hi ? b.lo : `${b.lo} to ${b.hi}`}: ${plural(b.n, "row")}`} />
         ))}
       </div>
       <div className="xp-axis mono">
@@ -411,7 +411,7 @@ function Spread({ d, onOutliers }: { d: Explored; onOutliers: () => void }) {
       </div>
       {s.outliers > 0 ? (
         <button className="xp-out" onClick={onOutliers} data-tip={`Below ${s.lowFence} or above ${s.highFence} (1.5 × IQR)\nClick to filter to them`}>
-          <b>{grouped(s.outliers)}</b> outliers · {pctText(s.outliers, d.rows - d.nulls)}
+          <b>{grouped(s.outliers)}</b>{plural(s.outliers, "outlier").slice(grouped(s.outliers).length)} · {pctText(s.outliers, d.rows - d.nulls)}
         </button>
       ) : (
         <div className="xp-out none">No outliers beyond 1.5 × IQR</div>
@@ -446,7 +446,7 @@ function TopValues({ d, col, onPick }: { d: Explored; col: Column; onPick: (v: s
           row(
             `v${i}`,
             <span className="trunc" dir="auto">
-              {f.value === "" ? <span className="dim">(empty)</span> : f.value}
+              {f.value === "" ? <span className="dim">(empty string)</span> : f.value}
             </span>,
             f.n,
             (x) => onPick(f.value, x),
@@ -455,7 +455,7 @@ function TopValues({ d, col, onPick }: { d: Explored; col: Column; onPick: (v: s
           ),
         )}
         {d.nulls > 0 && row("null", <Null />, d.nulls, (x) => onPick(null, x))}
-        {other > 0 && row("other", <span className="dim">Other values</span>, other, undefined, `${grouped(d.distinct - d.top.length)} other distinct values`)}
+        {other > 0 && row("other", <span className="dim">Other values</span>, other, undefined, plural(d.distinct - d.top.length, "other distinct value"))}
       </div>
     </section>
   );

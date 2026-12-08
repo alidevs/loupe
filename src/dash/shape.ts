@@ -3,7 +3,7 @@
 import type { DashResult } from "../data/api";
 import { detect } from "./detect";
 import { approx, dec, decAdd, decCmp, timeVal, utcLabels, type Dec } from "./format";
-import type { Agg, Role, Widget } from "./model";
+import { aggWord, type Agg, type Role, type Widget } from "./model";
 
 /** A column's role in this widget: detected from the result, or as the widget reads it. */
 export const roleIn = (w: Pick<Widget, "roles">, r: Pick<DashResult, "columns" | "rows">, name: string | null): Role | null => (name ? (detect(r, w.roles).find((f) => f.name === name)?.role ?? null) : null);
@@ -33,7 +33,7 @@ export function misfit(w: Widget, r: Pick<DashResult, "columns" | "rows">): stri
   const ys = w.viz === "combo" ? [...w.y, ...w.y2] : w.y.slice(0, w.viz === "line" || w.viz === "area" || w.viz === "bar" ? 99 : 1);
   if (!ys.length) return w.viz === "kpi" || w.viz === "gauge" ? "Choose the column that holds the number." : "Choose a value column.";
   const notNum = ys.find((y) => role(y) !== "num");
-  if (notNum && w.viz !== "heatmap") return `${notNum} is not read as a number. Choose a number column, or read ${notNum} as a number in Fields.`;
+  if (notNum && w.viz !== "heatmap") return `${notNum} is not read as a number. Choose a number column, or set ${notNum} to be read as Number under Query › Result columns.`;
   if (w.viz === "gauge" && !has(w.compare) && w.goal == null) return "Set a target: a column that holds it, or a fixed number.";
   if (w.viz === "kpi" || w.viz === "gauge" || w.viz === "histogram" || w.viz === "boxplot") return null;
   if (!has(w.x)) return NEEDS_X[w.viz] ?? "Choose an x column.";
@@ -195,7 +195,7 @@ export function shape(w: Widget, r: DashResult): Shaped {
   if (axis === "time") keys = [...order].sort((a, b) => Number(a) - Number(b));
   let series = [...buckets].map(([name, b]) => ({ name, points: keys.map((k) => (b.has(k) ? combine(b.get(k)!, w.agg) : { n: null, exact: null, rows: 0 })) }));
   const dupes = [...buckets.values()].some((b) => [...b.values()].some((v) => v.length > 1));
-  if (dupes && w.agg !== "first") notes.push(`Rows with the same ${w.x}${gi >= 0 ? ` and ${w.group}` : ""} are combined (${w.agg}).`);
+  if (dupes && w.agg !== "first") notes.push(`Rows with the same ${w.x}${gi >= 0 ? ` and ${w.group}` : ""} are combined (${aggWord(w.agg)}).`);
 
   // Categories: sort and top-N on the first series' totals — only where order is the user's choice. A waterfall's
   // steps and a funnel's stages keep the query's order (a funnel sorts in the chart when asked).
@@ -282,7 +282,7 @@ function numbers(r: DashResult, col: string | null) {
   return { vals, missing: r.rows.length - vals.length, lossy };
 }
 
-const missingNote = (n: number, col: string | null) => (n ? `${n} ${n === 1 ? "row has" : "rows have"} no number in ${col} and ${n === 1 ? "is" : "are"} left out.` : null);
+const missingNote = (n: number, col: string | null) => (n ? `${n} ${n === 1 ? "row has" : "rows have"} no number in ${col} and ${n === 1 ? "is" : "are"} not drawn.` : null);
 
 /** A round step near `raw`: 1, 2, 2.5 or 5 times a power of ten. */
 function niceStep(raw: number) {
@@ -312,7 +312,7 @@ export interface Bins {
 export function bins(w: Widget, r: DashResult): Bins {
   const { vals, missing, lossy } = numbers(r, w.y[0]);
   const notes = [missingNote(missing, w.y[0])].filter((n): n is string => !!n);
-  if (lossy) notes.push("Some values have more digits than a double holds: binned by their nearest double.");
+  if (lossy) notes.push("Some values have more digits than a chart can hold exactly; they are binned by their nearest value.");
   if (!vals.length) return { edges: [], counts: [], unit: false, tail: null, notes };
   const sorted = [...vals].sort((a, b) => a - b);
   const min = sorted[0];
@@ -446,16 +446,16 @@ export function days(w: Widget, r: DashResult): Days {
     by.get(day)!.push(row[vi]);
   }
   const notes: string[] = [];
-  if (skipped) notes.push(`${skipped} ${skipped === 1 ? "row has" : "rows have"} no readable date and ${skipped === 1 ? "is" : "are"} left out.`);
+  if (skipped) notes.push(`${skipped} ${skipped === 1 ? "row has" : "rows have"} no readable date and ${skipped === 1 ? "is" : "are"} not drawn.`);
   let all = [...by].sort((a, b) => (a[0] < b[0] ? -1 : 1));
-  if ([...by.values()].some((v) => v.length > 1) && w.agg !== "first") notes.push(`Rows on the same day are combined (${w.agg}).`);
+  if ([...by.values()].some((v) => v.length > 1) && w.agg !== "first") notes.push(`Rows on the same day are combined (${aggWord(w.agg)}).`);
   if (all.length) {
     // One calendar holds a year: longer spans show their last 12 months.
     const last = new Date(`${all[all.length - 1][0]}T00:00:00Z`);
     const cut = new Date(Date.UTC(last.getUTCFullYear() - 1, last.getUTCMonth(), last.getUTCDate() + 1)).toISOString().slice(0, 10);
     const before = all.length;
     all = all.filter(([d]) => d >= cut);
-    if (all.length < before) notes.push(`Showing the last 12 months; ${before - all.length} earlier days are left out.`);
+    if (all.length < before) notes.push(`Showing the last 12 months; ${before - all.length} earlier days are not drawn.`);
   }
   const list = all.map(([day, vs]) => ({ day, p: combine(vs, w.agg) }));
   return { days: list, from: list[0]?.day ?? "", to: list[list.length - 1]?.day ?? "", notes };

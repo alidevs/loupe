@@ -5,14 +5,12 @@
 import { useEffect, useState } from "react";
 import { ArrowCounterClockwise, Check, Lock } from "@phosphor-icons/react";
 import { useLive } from "../data/live";
-import { grouped } from "../lib/format";
+import { duration, plural } from "../lib/format";
 import { pageLoc, useStore } from "../store";
 import { EnvBadge } from "../ui/Env";
 import { queryName, queryTarget } from "../views/SqlView";
 import { commitTx, rollbackTx, rowsLine, useTx, type Pending } from "./tx";
-import { CommitConfirm, fmtClock, idleText } from "./WriteMode";
-
-const plural = (n: number, one: string) => `${grouped(n)} ${n === 1 ? one : `${one}s`}`;
+import { CommitConfirm } from "./WriteMode";
 
 /** Bring the query page holding transaction `k` to the front, switching connection tab if need be. */
 function show(k: string) {
@@ -65,7 +63,7 @@ export function TxBars() {
             <Lock size={13} weight="fill" />
             <b>Uncommitted changes</b>
             <span className="wm-stat">{plural(p.statements, "statement")}</span>
-            <span className="wm-stat" data-tip={p.beyond.length ? "Some statements may change rows they do not report: Commit says which and why" : conn.engine === "mysql" ? "As MySQL counts them: an UPDATE counts the rows it matched, changed or not" : undefined}>
+            <span className="wm-stat" data-tip={p.beyond.length ? `Some statements may change rows they do not report:\n${p.beyond.slice(0, 5).map((b) => `${b.sql} — ${b.why}`).join("\n")}${p.beyond.length > 5 ? `\n+${p.beyond.length - 5} more` : ""}` : conn.engine === "mysql" ? "As MySQL counts them: an UPDATE counts the rows it matched, changed or not" : undefined}>
               {rowsLine(p)}
             </span>
             {p.risks.length > 0 && (
@@ -78,8 +76,8 @@ export function TxBars() {
                 in {where}
               </button>
             )}
-            <span className="wm-stat" data-tip={`${p.isolation} · rolled back after ${idleText(p.idleMs)} with nothing running`}>
-              open {fmtClock(now - p.t0)}
+            <span className="wm-stat" data-tip={`${p.isolation} · rolled back after ${duration(p.idleMs)} with nothing running`}>
+              open {duration(now - p.t0)}
             </span>
             {conn.environment && conn.environment !== "local" && <EnvBadge env={conn.environment} />}
             <span className="sql-fill" />
@@ -88,7 +86,7 @@ export function TxBars() {
               Roll Back
             </button>
             {/* Production asks once more before a commit; elsewhere the button is the decision. */}
-            <button className="btn primary wm-go" disabled={!!deciding[k] || p.busy} onClick={() => (prod ? setAsking(k) : void commitTx(k))} data-tip={p.busy ? "A statement is still running" : undefined}>
+            <button className="btn primary wm-go" disabled={!!deciding[k] || p.busy} onClick={() => (prod ? setAsking(k) : void commitTx(k))} data-tip={p.busy ? "A statement is still running" : undefined} aria-label={p.busy ? "Commit, unavailable: a statement is still running" : undefined}>
               <Check size={12} weight="bold" />
               {prod ? "Commit…" : "Commit"}
             </button>

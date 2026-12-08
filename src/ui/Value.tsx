@@ -60,7 +60,7 @@ export function Tag({ v, dim }: { v: string; dim?: boolean }) {
 export function Null({ label }: { label?: string }) {
   const mode = useSettings((s) => s.nullDisplay);
   if (label) return <span className="v-null">{label}</span>;
-  if (mode === "blank") return <span className="v-null blank" data-tip="NULL" />;
+  if (mode === "blank") return <span className="v-null blank" data-tip="NULL" role="img" aria-label="NULL" />;
   return <span className={mode === "text" ? "v-null text" : "v-null"}>NULL</span>;
 }
 

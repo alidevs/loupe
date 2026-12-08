@@ -205,7 +205,7 @@ export function FilterBar({ t }: { t: Table }) {
         onBlur={() => setFocused(false)}
       />
       {busy ? (
-        <span className="fb-hint">Checking</span>
+        <span className="fb-hint">Checking…</span>
       ) : dirty ? (
         <span className="fb-hint">
           <kbd>↵</kbd> apply

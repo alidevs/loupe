@@ -12,10 +12,11 @@ import { startDrag } from "../ui/drag";
 import { Popover, usePop } from "../ui/Popover";
 import { Calm, Markdown, TableView, Visual } from "./charts";
 import { detect, follow, pools, recommend, ROLE_LABEL, switchViz, unfit, type Field, type Rec } from "./detect";
-import { COLS, minSize, ROW_H, SIZE, VIZ, type Agg, type Dashboard, type DateFormat, type NumFormat, type Role, type Viz, type Widget } from "./model";
+import { AGGS, COLS, minSize, ROW_H, SIZE, VIZ, type Dashboard, type DateFormat, type NumFormat, type Role, type Viz, type Widget } from "./model";
 import { CANCELLED, type Runner } from "./run";
 import { misfit } from "./shape";
-import { bind, comparisonUnset, namesOf, type Values } from "./vars";
+import { andList, bind, comparisonUnset, idleText, namesOf, unknownText, type Idle, type Values } from "./vars";
+import { plural, took } from "../lib/format";
 
 const NUM_FORMATS: [NumFormat, string][] = [
   ["auto", "All digits"],
@@ -31,15 +32,6 @@ const DATE_FORMATS: [DateFormat, string][] = [
   ["month", "Month"],
   ["year", "Year"],
 ];
-const AGGS: [Agg, string][] = [
-  ["sum", "Add them up"],
-  ["avg", "Average"],
-  ["min", "Smallest"],
-  ["max", "Largest"],
-  ["count", "Count rows"],
-  ["first", "First row"],
-];
-
 /** Visualizations whose x is a series axis, and those that draw several value columns. */
 const AXIS: Viz[] = ["line", "area", "bar", "combo", "waterfall", "scatter"];
 const MULTI: Viz[] = ["line", "area", "bar"];
@@ -55,8 +47,8 @@ const TABS: [Tab, string][] = [
 /** The settings pane's width survives closing the editor while the app runs; it starts at about two fifths of the window. */
 let paneWidth = 0;
 
-export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; conn: ConnConfig; runner: Runner | null; values: Values; gridWidth: number; onDone: (w: Widget) => void; onCancel: () => void }) {
-  const { w: start, isNew, d, conn, runner, values, gridWidth, onDone, onCancel } = props;
+export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; conn: ConnConfig; runner: Runner | null; idle: Idle | null; values: Values; gridWidth: number; onDone: (w: Widget) => void; onCancel: () => void }) {
+  const { w: start, isNew, d, conn, runner, idle, values, gridWidth, onDone, onCancel } = props;
   const [w, setW] = useState(start);
   const set = (p: Partial<Widget>) => setW((x) => ({ ...x, ...p }));
   /** A choice the user made: the mapping stops following Loupe's suggestion. */
@@ -78,10 +70,10 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
   const run = () => {
     if (w.viz === "text") return;
     if (!w.sql.trim()) return setRes({ r: null, err: null, busy: false, note: "Write a query, then run it." });
-    if (!runner) return setRes((s) => ({ ...s, note: "Connect to run the query." }));
+    if (!runner) return setRes((s) => ({ ...s, note: idleText(idle, "run the query") }));
     const b = bind(d.variables, values, w.sql, conn.engine);
-    if (b.unknown.length) return setRes({ r: null, busy: false, note: null, err: { kind: "input", message: `:${b.unknown[0]} is not a variable of this dashboard. Add it under Variables, or fix the name.`, code: null, position: null, detail: null, hint: null } });
-    if (b.missing.length) return setRes({ r: null, err: null, busy: false, note: `Give ${b.missing.map((m) => m.label || m.name).join(" and ")} a value in the filter bar to run this.` });
+    if (b.unknown.length) return setRes({ r: null, busy: false, note: null, err: { kind: "input", message: unknownText(b.unknown[0]), code: null, position: null, detail: null, hint: null } });
+    if (b.missing.length) return setRes({ r: null, err: null, busy: false, note: `Set ${andList(b.missing.map((m) => m.label || m.name))} in the filter bar to run this.` });
     setRes((s) => ({ ...s, busy: true, err: null, note: null }));
     runner
       .run(owner, { sql: w.sql, params: b.params, purpose: "widget", limit: null })
@@ -151,7 +143,7 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
   const preview = (
     <section className="we-prev" aria-label="Preview">
       <div className="we-prev-bar">
-        <div className="seg dseg" role="tablist" aria-label="Preview">
+        <div className="seg dseg" role="tablist" aria-label="Preview mode">
           <button role="tab" aria-selected={!rows} className={!rows ? "on" : ""} onClick={() => setRows(false)}>
             Widget
           </button>
@@ -161,7 +153,7 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
         </div>
         {r && (
           <span className="we-meta">
-            {r.ms.toLocaleString("en-US")} ms{r.truncated ? ` · first ${r.cap.toLocaleString("en-US")} rows` : ""}
+            {took(r.ms)}{r.truncated ? ` · First ${plural(r.cap, "row")}` : ""}
           </span>
         )}
         <span className="grow" />
@@ -178,7 +170,7 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
           <Info size={13} />
           <span className="grow">{changed}</span>
           <button className="cs-act" onClick={() => setChanged(null)}>
-            OK
+            Dismiss
           </button>
         </div>
       )}
@@ -203,7 +195,7 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
             <section className={`dw v-${w.viz}`}>
               {(w.title || w.viz !== "text") && (
                 <header className="dw-head">
-                  <span className="dw-title">{w.title || <span className="dim">Untitled</span>}</span>
+                  <span className="dw-title">{w.title || <span className="dim">Untitled widget</span>}</span>
                 </header>
               )}
               <div className="dw-body">{problem ? <Calm>{problem}</Calm> : <div className="dw-viz">{res.busy ? <div className="dw-skel" /> : <Visual w={w} r={r} compare={!(w.viz === "kpi" && w.compare && comparisonUnset(w.sql, conn.engine, w.y[0] ?? "", w.compare, bind(d.variables, values, w.sql, conn.engine).params))} />}</div>}</div>
@@ -222,11 +214,11 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
           {confirm ? (
             <div className="we-confirm" role="alertdialog" aria-label="Discard changes">
               <span>Discard your changes to this widget?</span>
-              <button className="btn cs-danger" onClick={onCancel} autoFocus>
+              <button className="btn cs-danger" onClick={onCancel}>
                 Discard
               </button>
-              <button className="btn" onClick={() => setConfirm(false)}>
-                Keep editing
+              <button className="btn" onClick={() => setConfirm(false)} autoFocus>
+                Cancel
               </button>
             </div>
           ) : (
@@ -234,7 +226,7 @@ export function WidgetEditor(props: { w: Widget; isNew: boolean; d: Dashboard; c
               <button className="btn" onClick={close}>
                 Cancel
               </button>
-              <button className="btn primary" onClick={done} disabled={w.viz !== "text" && !w.sql.trim()} data-tip={isNew ? "Add the widget to the dashboard" : "Keep these changes (Save the dashboard to store them)"}>
+              <button className="btn primary" onClick={done} disabled={w.viz !== "text" && !w.sql.trim()} data-tip={isNew ? "Add the widget to the dashboard" : "Apply to the draft. Save the dashboard to keep it."}>
                 {isNew ? "Add to dashboard" : "Done"}
               </button>
             </>
@@ -328,8 +320,8 @@ function QueryTab(p: { w: Widget; set: (x: Partial<Widget>) => void; vars: strin
         <button className="btn" onClick={async () => setFmtNote((await p.ed.current?.format()) ?? null)} data-tip="Format the SQL">
           <TextAa size={13} /> Format
         </button>
-        <button className="btn" onClick={varsPop.open} disabled={!p.vars.length} aria-haspopup="menu" data-tip={p.vars.length ? "Insert a dashboard variable at the caret" : "This dashboard has no variables yet"}>
-          :variable <CaretDown size={10} weight="bold" />
+        <button className="btn" onClick={varsPop.open} disabled={!p.vars.length} aria-haspopup="menu" data-tip={p.vars.length ? "Insert a variable at the cursor" : "This dashboard has no variables yet"}>
+          Insert variable <CaretDown size={10} weight="bold" />
         </button>
         {varsPop.at && (
           <Popover at={varsPop.at} onClose={varsPop.close} width={220}>
@@ -367,7 +359,7 @@ function QueryTab(p: { w: Widget; set: (x: Partial<Widget>) => void; vars: strin
               </div>
             )}
             <h3 className="we-h">
-              Fields <span className="dim">{fields.length}</span>
+              Result columns <span className="dim">{fields.length}</span>
             </h3>
             <ul className="we-fields" aria-label="Result columns">
               {fields.map((f) => (
@@ -391,7 +383,7 @@ function QueryTab(p: { w: Widget; set: (x: Partial<Widget>) => void; vars: strin
                     </select>
                   </span>
                   {f.doubt && f.role === f.detected && (
-                    <span className="we-doubt" data-tip={f.doubt}>
+                    <span className="we-doubt" role="img" aria-label={f.doubt} data-tip={f.doubt}>
                       <WarningCircle size={13} />
                     </span>
                   )}
@@ -471,16 +463,16 @@ function VizTab(p: { w: Widget; r: DashResult | null; fields: Field[]; recs: Rec
             ) : (
               v !== "kpi" && v !== "gauge" && pick(v === "histogram" || v === "boxplot" ? "Number" : v === "scatter" ? "Y axis" : "Value", w.y[0] ?? null, ["num"], (x) => choose({ y: x ? [x] : [] }))
             )}
-            {MULTI.includes(v) && v !== "waterfall" && pick("Split into series by", w.group, dims, (x) => choose({ group: x, y: x ? w.y.slice(0, 1) : w.y }), { optional: "One series per value", hint: "One line or bar per distinct value of this column" })}
+            {MULTI.includes(v) && v !== "waterfall" && pick("Split into series by", w.group, dims, (x) => choose({ group: x, y: x ? w.y.slice(0, 1) : w.y }), { optional: "No split", hint: "One line or bar per distinct value of this column" })}
           </div>
         </section>
       )}
       {r && <Options w={w} set={p.set} toggle={toggle} />}
       {r && hasDupes && (
         <details className="we-adv">
-          <summary>Advanced</summary>
+          <summary>Combine rows</summary>
           <div className="we-grid">
-            <Select label={`Rows sharing ${v === "heatmap" ? "a cell" : "the same label"}`} value={w.agg} items={AGGS} onChange={(agg) => choose({ agg })} />
+            <Select label={`When rows share ${v === "heatmap" ? "a cell" : "a label"}`} value={w.agg} items={AGGS} onChange={(agg) => choose({ agg })} />
             {(v === "bar" || v === "donut" || v === "funnel") && (
               <Select
                 label="Order"
@@ -561,10 +553,12 @@ function Picker({ groups, list, value, best, unfitWhy, onPick }: { groups: strin
                     className={`we-vz${value === v.id ? " on" : ""}${why ? " off" : ""}${best === v.id ? " best" : ""}`}
                     onClick={() => !why && onPick(v.id)}
                     aria-disabled={!!why}
+                    aria-describedby={why ? `we-vz-why-${v.id}` : undefined}
                     onKeyDown={(e) => key(e, v.id)}
                     data-tip={why ?? v.hint}
                   >
                     <VizGlyph v={v.id} />
+                    {why && <span id={`we-vz-why-${v.id}`} hidden>{why}</span>}
                     <span className="we-vzl">{v.label}</span>
                     {best === v.id && (
                       <span className="we-best" aria-label="Recommended">
@@ -618,7 +612,7 @@ function LookTab({ w, r, fields, set, setSize }: { w: Widget; r: DashResult | nu
       {numbersShown && (
         <section>
           <h3 className="we-h">Numbers</h3>
-          <Seg label="Format" value={w.numFormat} items={NUM_FORMATS} onChange={(numFormat) => set({ numFormat })} />
+          <Seg label="Number format" value={w.numFormat} items={NUM_FORMATS} onChange={(numFormat) => set({ numFormat })} />
           <div className="we-grid">
             <NumberIn label="Decimals" value={w.decimals} onChange={(decimals) => set({ decimals: decimals == null ? null : Math.max(0, Math.min(9, Math.round(decimals))) })} placeholder={w.numFormat === "auto" ? "Every digit" : "Automatic"} />
             {w.numFormat === "currency" && <Text label="Currency code" value={w.currency} onChange={(c) => set({ currency: c.toUpperCase().slice(0, 3) })} placeholder="USD" />}
@@ -628,7 +622,7 @@ function LookTab({ w, r, fields, set, setSize }: { w: Widget; r: DashResult | nu
       {shownTimes && (
         <section>
           <h3 className="we-h">Dates</h3>
-          <Seg label="Format" value={w.dateFormat} items={DATE_FORMATS} onChange={(dateFormat) => set({ dateFormat })} />
+          <Seg label="Date format" value={w.dateFormat} items={DATE_FORMATS} onChange={(dateFormat) => set({ dateFormat })} />
           <p className="we-note">Values with a time zone show in the app's time zone; values without one show exactly as stored.</p>
         </section>
       )}
@@ -727,7 +721,7 @@ function FieldPick({ label, value, fields, accept, onPick, optional, hint }: { l
                 <span className="we-fkind">{f.kind}</span>
               </button>
             ))}
-            {!ok.length && <div className="df-msg">No column of the right kind. Read a column differently in Query › Fields.</div>}
+            {!ok.length && <div className="df-msg">No column of the right kind. Under Query › Result columns, set a column to be read as {accept.map((a) => ROLE_LABEL[a]).join(" or ")}.</div>}
             {other.length > 0 && (
               <>
                 <hr />

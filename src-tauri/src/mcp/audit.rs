@@ -66,7 +66,7 @@ pub struct Activity {
 }
 
 pub async fn open(dir: &Path) -> Res<SqlitePool> {
-    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Cannot create {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Could not create {}: {e}.", dir.display())))?;
     let o = SqliteConnectOptions::new().filename(dir.join("ai-activity.db")).create_if_missing(true).journal_mode(SqliteJournalMode::Wal).synchronous(SqliteSynchronous::Normal);
     let pool = SqlitePoolOptions::new().max_connections(1).connect_with(o).await?;
     sqlx::raw_sql(

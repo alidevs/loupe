@@ -4,20 +4,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactGridLayout, { useContainerWidth, verticalCompactor, type Layout } from "react-grid-layout";
 import { ArrowClockwise, ArrowCounterClockwise, ArrowsOut, CaretDown, ChartBar, CircleNotch, Copy, DotsThree, PencilSimple, Plus, SquaresFour, TextAlignLeft, Trash, WarningCircle, X } from "@phosphor-icons/react";
-import type { ConnConfig, DbError, Engine } from "../data/api";
+import { isDbError, type ConnConfig, type DbError, type Engine } from "../data/api";
 import { useLive } from "../data/live";
 import { connectTab } from "../data/tabs";
 import { useStore } from "../store";
 import { EnvBadge } from "../ui/Env";
 import { Popover, usePop } from "../ui/Popover";
-import { relative } from "../lib/format";
+import { clock, grouped, plural, relative, took } from "../lib/format";
 import { Calm, Markdown, Visual } from "./charts";
 import { FilterBar, type Labels } from "./Filters";
 import type { Option } from "../ui/Options";
-import { COLS, fit, intervalLabel, INTERVALS, minSize, newWidget, place, PROD_MIN_SECONDS, ROW_H, SIZE, useDashboards, VIZ, type Dashboard, type Viz, type Widget } from "./model";
+import { COLS, fit, intervalLabel, INTERVALS, minSize, newWidget, NOT_SAVED, place, PROD_MIN_SECONDS, ROW_H, SIZE, useDashboards, VIZ, type Dashboard, type Viz, type Widget } from "./model";
 import { cached, CANCELLED, keyOf, Runner, setRun, useResults, type RunState } from "./run";
 import { misfit } from "./shape";
-import { bind, comparisonUnset, initial, usedVars, type Values } from "./vars";
+import { andList, bind, comparisonUnset, initial, unknownText, usedVars, type Idle, type Values } from "./vars";
 import { WidgetEditor } from "./WidgetEditor";
 import { VarEditor } from "./VarEditor";
 
@@ -56,7 +56,7 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
       await save(ed.draft);
       setEd(null);
     } catch (e) {
-      notify(`Could not save the dashboard: ${(e as DbError).message ?? e}`);
+      notify(isDbError(e) && e.kind === "conflict" ? NOT_SAVED : `Could not save the dashboard: ${(e as DbError).message ?? e}`);
     } finally {
       setBusySave(false);
     }
@@ -79,6 +79,8 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
   // Production: opening a dashboard runs nothing until the user asks once.
   const [armed, setArmed] = useState(!prod);
   const go = !!runner && armed;
+  // Why nothing runs now, so the editors can tell a closed connection, Production waiting for Run queries and another database apart.
+  const idle: Idle | null = !open ? { why: "connect" } : !dbOk ? { why: "database", reads: saved.database, on: dbNow } : !armed ? { why: "arm" } : null;
   const dRef = useRef(d);
   dRef.current = d;
   const valuesRef = useRef(values);
@@ -91,7 +93,7 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
       if (!w.sql.trim()) return void setRun(w.id, { status: "idle", result: undefined, key: undefined, want: undefined, error: undefined }), Promise.resolve();
       const b = bind(dRef.current.variables, valuesRef.current, w.sql, engine);
       if (b.unknown.length) {
-        setRun(w.id, { status: "error", error: { kind: "input", message: `The query uses :${b.unknown[0]}, which is not a variable of this dashboard.`, code: null, position: null, detail: null, hint: null } });
+        setRun(w.id, { status: "error", error: { kind: "input", message: unknownText(b.unknown[0]), code: null, position: null, detail: null, hint: null } });
         return Promise.resolve();
       }
       if (b.missing.length) {
@@ -210,6 +212,8 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
   }, [present]);
   const [editing, setEditing] = useState<string | null>(null);
   const [varsOpen, setVarsOpen] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  useEffect(() => void (!edit && setDiscarding(false)), [edit]);
 
   // A new widget lives only in the editor until it is added: cancelling leaves nothing behind.
   const [pending, setPending] = useState<Widget | null>(null);
@@ -251,7 +255,7 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
   const failed = d.widgets.filter((w) => w.viz !== "text" && states[w.id]?.status === "error" && !states[w.id]?.stale).length;
   const loading = d.widgets.some((w) => states[w.id]?.status === "loading");
   const editingWidget = d.widgets.find((w) => w.id === editing);
-  const filterCtx = { vars: d.variables, values, engine, runner: go ? runner : null, live: go, labels, learn };
+  const filterCtx = { vars: d.variables, values, engine, runner: go ? runner : null, idle, live: go, labels, learn };
 
   const body = (
     <div className={`dh${edit ? " edit" : ""}${present ? " present" : ""}`}>
@@ -276,7 +280,7 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
                 <Plus size={12} weight="bold" /> Add widget
               </button>
               <button className="btn" onClick={addText}>
-                <TextAlignLeft size={13} /> Text
+                <TextAlignLeft size={13} /> Add text
               </button>
               <button className="btn" onClick={() => setVarsOpen(true)}>
                 Variables{d.variables.length ? ` · ${d.variables.length}` : ""}
@@ -285,7 +289,7 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
               <button className="btn icon" disabled={!ed!.undo.length} onClick={undo} data-tip="Undo  ⌘Z" aria-label="Undo">
                 <ArrowCounterClockwise size={14} />
               </button>
-              <button className="btn" onClick={() => (setEd(null), void runAll(false))} data-tip="Drop every change since Edit">
+              <button className="btn" onClick={() => (ed!.undo.length ? setDiscarding(true) : (setEd(null), void runAll(false)))} data-tip="Discard every change made since you started editing">
                 Discard
               </button>
               <button className="btn primary" disabled={busySave || !d.name.trim()} onClick={() => void commit()} data-tip="⌘S">
@@ -298,7 +302,7 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
               <button className="btn icon" disabled={!runner || loading} onClick={() => (setArmed(true), void runAll(true))} data-tip="Refresh every widget" aria-label="Refresh">
                 {loading ? <CircleNotch size={14} className="spin" /> : <ArrowClockwise size={14} />}
               </button>
-              <button className="btn icon" onClick={() => setPresent(!present)} data-tip={present ? "Leave presentation  esc" : "Present"} aria-label="Present">
+              <button className="btn icon" onClick={() => setPresent(!present)} data-tip={present ? "Leave presentation  Esc" : "Present"} aria-label={present ? "Leave presentation" : "Present"}>
                 {present ? <X size={14} /> : <ArrowsOut size={14} />}
               </button>
               {!present && (
@@ -312,13 +316,25 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
       </header>
       <FilterBar ctx={filterCtx} set={(name, v) => setValues((x) => ({ ...x, [name]: v }))} edit={edit} onEditVars={() => setVarsOpen(true)} />
       <Banner conn={conn} d={d} open={open} dbOk={dbOk} dbNow={dbNow} status={st?.status} armed={armed} onArm={() => setArmed(true)} />
+      {discarding && (
+        <div className="dh-banner" role="alertdialog" aria-label="Discard changes">
+          <WarningCircle size={14} weight="fill" />
+          <span className="grow">Discard your changes to this dashboard? This cannot be undone.</span>
+          <button className="btn cs-danger" onClick={() => (setDiscarding(false), setEd(null), void runAll(false))}>
+            Discard
+          </button>
+          <button className="btn" onClick={() => setDiscarding(false)} autoFocus>
+            Cancel
+          </button>
+        </div>
+      )}
       {ed && (saved.revision ?? 0) !== (ed.draft.revision ?? 0) && (
         // The saved dashboard moved on while this draft was open (an agent or another page saved it). Saving would be refused: the user chooses.
         <div className="dh-banner">
           <WarningCircle size={14} weight="fill" />
-          <span className="grow">This dashboard was changed elsewhere while you were editing (by an agent or another page). Your edits are kept; saving them would replace those changes.</span>
+          <span className="grow">This dashboard was changed elsewhere (by an agent or another tab) while you were editing. Saving now would replace those changes.</span>
           <button className="btn" onClick={() => (setEd(null), void runAll(false))}>
-            Use the saved version
+            Discard my edits
           </button>
           <button className="btn outline" onClick={() => setEd((e) => (e ? { ...e, draft: { ...e.draft, revision: saved.revision } } : e))}>
             Keep my edits
@@ -326,9 +342,9 @@ export function Board({ saved, conn }: { saved: Dashboard; conn: ConnConfig }) {
         </div>
       )}
       {d.widgets.length ? <Grid d={d} engine={engine} edit={edit} onWidth={setGridWidth} onLayout={(l) => change((x) => relayout(x, l))} onEdit={editWidget} onRemove={(id) => change((x) => ({ ...x, widgets: x.widgets.filter((w) => w.id !== id) }))} onDuplicate={duplicateOne} onRefresh={(w) => void runOne(w, true)} canRun={go} /> : <Empty onAdd={addWidget} onText={addText} />}
-      {editingWidget && <WidgetEditor key={editingWidget.id} w={editingWidget} isNew={false} d={d} conn={conn} runner={go ? runner : null} values={values} gridWidth={gridWidth} onDone={(w) => (change((x) => ({ ...x, widgets: fit(x.widgets.map((y) => (y.id === w.id ? w : y)), w.id) })), setEditing(null))} onCancel={() => setEditing(null)} />}
-      {pending && <WidgetEditor key={pending.id} w={pending} isNew d={d} conn={conn} runner={go ? runner : null} values={values} gridWidth={gridWidth} onDone={(w) => (into(w), setPending(null))} onCancel={() => setPending(null)} />}
-      {varsOpen && <VarEditor d={d} conn={conn} runner={go ? runner : null} values={values} onDone={(vars) => (change((x) => ({ ...x, variables: vars })), setVarsOpen(false))} onCancel={() => setVarsOpen(false)} />}
+      {editingWidget && <WidgetEditor key={editingWidget.id} w={editingWidget} isNew={false} d={d} conn={conn} runner={go ? runner : null} idle={idle} values={values} gridWidth={gridWidth} onDone={(w) => (change((x) => ({ ...x, widgets: fit(x.widgets.map((y) => (y.id === w.id ? w : y)), w.id) })), setEditing(null))} onCancel={() => setEditing(null)} />}
+      {pending && <WidgetEditor key={pending.id} w={pending} isNew d={d} conn={conn} runner={go ? runner : null} idle={idle} values={values} gridWidth={gridWidth} onDone={(w) => (into(w), setPending(null))} onCancel={() => setPending(null)} />}
+      {varsOpen && <VarEditor d={d} conn={conn} runner={go ? runner : null} idle={idle} values={values} onDone={(vars) => (change((x) => ({ ...x, variables: vars })), setVarsOpen(false))} onCancel={() => setVarsOpen(false)} />}
     </div>
   );
   return present ? <div className="dh-stage">{body}</div> : body;
@@ -395,11 +411,11 @@ function Switcher({ d, prod }: { d: Dashboard; prod: boolean }) {
           <hr />
           <button className="item" onClick={() => (pop.close(), openPageFor(d.id))}>
             <Copy size={13} />
-            <span className="grow">Open this one in a new tab</span>
+            <span className="grow">Open in New Tab</span>
           </button>
           <button className="item" onClick={() => (pop.close(), go({ query: null }))}>
             <SquaresFour size={13} />
-            <span className="grow">All dashboards</span>
+            <span className="grow">All Dashboards</span>
           </button>
         </Popover>
       )}
@@ -412,12 +428,12 @@ const openPageFor = (id: string) => useStore.getState().openPage({ ws: "dashboar
 function LiveControl(p: { live: boolean; seconds: number; min: number; prod: boolean; canRun: boolean; loading: boolean; stale: number; failed: number; lastOk: number | null; onToggle: () => void; onInterval: (s: number) => void }) {
   const pop = usePop();
   const state = !p.canRun ? "off" : p.stale || p.failed ? "stale" : p.live ? "live" : "paused";
-  const label = state === "off" ? "Not live" : p.stale ? `Stale · ${p.stale}` : p.failed ? `${p.failed} failed` : p.live ? `Live · ${intervalLabel(p.seconds)}` : "Paused";
+  const label = state === "off" ? "Not running" : p.stale ? `${p.stale} stale` : p.failed ? `${p.failed} failed` : p.live ? `Live · ${intervalLabel(p.seconds)}` : "Paused";
   const tip =
     state === "stale"
-      ? [p.stale ? `${p.stale} ${p.stale === 1 ? "widget shows" : "widgets show"} an older result: the last refresh failed.` : "", p.failed ? `${p.failed} ${p.failed === 1 ? "widget" : "widgets"} could not run.` : ""].filter(Boolean).join(" ")
+      ? [p.stale ? `${plural(p.stale, "widget")} ${p.stale === 1 ? "shows" : "show"} an older result: the last refresh failed.` : "", p.failed ? `${plural(p.failed, "widget")} could not run.` : ""].filter(Boolean).join(" ")
       : p.lastOk
-        ? `Last complete refresh ${new Date(p.lastOk).toLocaleTimeString("en-GB", { hour12: false })}`
+        ? `Last complete refresh ${clock(p.lastOk)}`
         : "Not refreshed yet";
   return (
     <>
@@ -429,7 +445,7 @@ function LiveControl(p: { live: boolean; seconds: number; min: number; prod: boo
       {pop.at && (
         <Popover at={pop.at} onClose={pop.close} width={240} align="end">
           <button className="item" onClick={() => (p.onToggle(), pop.close())}>
-            <span className="grow">{p.live ? "Pause" : "Go live"}</span>
+            <span className="grow">{p.live ? "Pause Live Refresh" : "Start Live Refresh"}</span>
           </button>
           <hr />
           <div className="pop-sub label">Refresh every</div>
@@ -438,7 +454,7 @@ function LiveControl(p: { live: boolean; seconds: number; min: number; prod: boo
               <span className="grow">{intervalLabel(s)}</span>
             </button>
           ))}
-          {p.prod && <div className="pop-note">Production refreshes at most once a minute and never starts on its own.</div>}
+          {p.prod && <div className="pop-note">On Production, live refresh runs at most once a minute and never starts on its own.</div>}
         </Popover>
       )}
     </>
@@ -480,7 +496,7 @@ function Banner(p: { conn: ConnConfig; d: Dashboard; open: boolean; dbOk: boolea
     return (
       <div className="dh-banner prod">
         <WarningCircle size={14} weight="fill" />
-        <span className="grow">Production: nothing runs until you ask. Each widget runs once, read-only, within 15 seconds.</span>
+        <span className="grow">Production: nothing runs until you ask. Each widget runs once, read-only, with a 15-second limit.</span>
         <button className="btn primary" onClick={p.onArm}>
           Run queries
         </button>
@@ -498,7 +514,7 @@ function Empty({ onAdd, onText }: { onAdd: () => void; onText: () => void }) {
         <i />
         <i />
       </div>
-      <h2>An empty dashboard</h2>
+      <h2>No widgets yet</h2>
       <p>Each widget is one read-only query. Write it and run it: Loupe reads the result and suggests the chart, which you can change.</p>
       <div className="dh-empty-acts">
         <button className="btn primary" onClick={onAdd}>
@@ -546,10 +562,13 @@ function Grid(p: { d: Dashboard; engine: Engine; edit: boolean; onWidth: (w: num
 
 const vizLabel = (v: Viz) => VIZ.find((x) => x.id === v)?.label ?? v;
 
+/** The accessible name of a repeated tile control: it carries the widget it acts on. */
+const named = (verb: string, w: Widget) => (w.title ? `${verb} “${w.title}”` : `${verb} widget`);
+
 function Tile({ w, d, engine, edit, onEdit, onRemove, onDuplicate, onRefresh, canRun }: { w: Widget; d: Dashboard; engine: Engine; edit: boolean; onEdit: () => void; onRemove: () => void; onDuplicate: () => void; onRefresh: () => void; canRun: boolean }) {
   const s = useResults((x) => x.w[w.id]);
-  const title = w.title || (w.viz === "text" ? "" : "Untitled");
-  const meta = s?.result ? `${s.result.rows.length.toLocaleString("en-US")} ${s.result.rows.length === 1 ? "row" : "rows"} · ${s.result.ms} ms${s.at ? ` · ${new Date(s.at).toLocaleTimeString("en-GB", { hour12: false })}` : ""}` : "";
+  const title = w.title || (w.viz === "text" ? "" : "Untitled widget");
+  const meta = s?.result ? `${plural(s.result.rows.length, "row")} · ${took(s.result.ms)}${s.at ? ` · ${clock(s.at)}` : ""}` : "";
   return (
     <section className={`dw v-${w.viz}${s?.stale ? " stale" : ""}${s?.status === "loading" ? " busy" : ""}`} aria-label={title || vizLabel(w.viz)} onDoubleClick={edit ? onEdit : undefined}>
       {(title || edit) && (
@@ -559,25 +578,25 @@ function Tile({ w, d, engine, edit, onEdit, onRemove, onDuplicate, onRefresh, ca
           </span>
           {s?.status === "loading" && <CircleNotch size={11} className="spin dw-spin" />}
           {s?.stale && (
-            <span className="dw-badge stale" data-tip={s.error ? `Last refresh failed: ${s.error.message}` : "From other variable values, or from before the connection dropped"}>
-              stale
+            <span className="dw-badge stale" data-tip={s.error ? `Last refresh failed: ${s.error.message}` : "From earlier variable values, or from before the connection dropped."}>
+              Stale
             </span>
           )}
           {s?.result?.truncated && (
-            <span className="dw-badge" data-tip={`The query returned more rows; the first ${s.result.cap.toLocaleString("en-US")} are shown`}>
-              first {s.result.cap.toLocaleString("en-US")}
+            <span className="dw-badge" data-tip={`The result has more rows than the ${grouped(s.result.cap)} shown.`}>
+              First {plural(s.result.cap, "row")}
             </span>
           )}
           <span className="dw-tools">
             {edit ? (
               <>
-                <button className="btn icon" onClick={onEdit} data-tip={w.viz === "text" ? "Edit text" : "Edit query and chart"} aria-label="Edit widget">
+                <button className="btn icon" onClick={onEdit} data-tip={w.viz === "text" ? "Edit text" : "Edit query and chart"} aria-label={named("Edit", w)}>
                   <PencilSimple size={12} />
                 </button>
-                <button className="btn icon" onClick={onDuplicate} data-tip="Duplicate" aria-label="Duplicate widget">
+                <button className="btn icon" onClick={onDuplicate} data-tip="Duplicate" aria-label={named("Duplicate", w)}>
                   <Copy size={12} />
                 </button>
-                <button className="btn icon" onClick={onRemove} data-tip="Remove" aria-label="Remove widget">
+                <button className="btn icon" onClick={onRemove} data-tip="Remove" aria-label={named("Remove", w)}>
                   <Trash size={12} />
                 </button>
               </>
@@ -597,7 +616,7 @@ function Tile({ w, d, engine, edit, onEdit, onRemove, onDuplicate, onRefresh, ca
 function TileBody({ w, d, engine, s, edit, onEdit }: { w: Widget; d: Dashboard; engine: Engine; s: RunState | undefined; edit: boolean; onEdit: () => void }) {
   if (w.viz === "text") return <Markdown text={w.markdown} />;
   if (!w.sql.trim()) return <Calm>{edit ? <button className="cs-act" onClick={onEdit}>Write its query</button> : "No query yet."}</Calm>;
-  if (s?.status === "blocked") return <Calm>Choose {s.blocked!.join(" and ")} to see this.</Calm>;
+  if (s?.status === "blocked") return <Calm>Set {andList(s.blocked!)} to see this.</Calm>;
   const r = s?.result;
   if (!r) {
     if (s?.status === "error") return <ErrorCalm e={s.error!} />;
@@ -624,17 +643,17 @@ function TileMenu({ w, meta, canRun, onRefresh, onEdit, onDuplicate }: { w: Widg
   return (
     <>
       {w.viz !== "text" && canRun && (
-        <button className="btn icon" onClick={onRefresh} data-tip={meta ? `Refresh · ${meta}` : "Refresh"} aria-label="Refresh widget">
+        <button className="btn icon" onClick={onRefresh} data-tip={meta ? `Refresh · ${meta}` : "Refresh"} aria-label={named("Refresh", w)}>
           <ArrowClockwise size={12} />
         </button>
       )}
-      <button className="btn icon" onClick={pop.open} aria-haspopup="menu" aria-label="Widget actions">
+      <button className="btn icon" onClick={pop.open} aria-haspopup="menu" aria-label={w.title ? `Actions for “${w.title}”` : "Widget actions"}>
         <DotsThree size={14} weight="bold" />
       </button>
       {pop.at && (
         <Popover at={pop.at} onClose={pop.close} width={190} align="end">
           <button className="item" onClick={() => (pop.close(), onEdit())}>
-            <PencilSimple size={13} /> <span className="grow">{w.viz === "text" ? "Edit text" : "Edit widget"}</span>
+            <PencilSimple size={13} /> <span className="grow">{w.viz === "text" ? "Edit Text" : "Edit Widget"}</span>
           </button>
           <button className="item" onClick={() => (pop.close(), onDuplicate())}>
             <Copy size={13} /> <span className="grow">Duplicate</span>
@@ -646,12 +665,15 @@ function TileMenu({ w, meta, canRun, onRefresh, onEdit, onDuplicate }: { w: Widg
 }
 
 function ErrorCalm({ e }: { e: DbError }) {
-  const msg = e.kind === "timeout" ? "The query ran past its time limit and was stopped." : e.kind === "connection" ? "The connection was lost." : e.message;
+  const msg = e.message || (e.kind === "timeout" ? "The database did not answer in time." : e.kind === "connection" ? "The connection failed." : "The query failed.");
   return (
     <Calm tone="bad">
-      <span className="dw-err" data-tip={[e.message, e.detail, e.hint].filter(Boolean).join("\n")}>
-        {msg}
-      </span>
+      <div>
+        <span className="dw-err" data-tip={[e.message, e.detail, e.hint].filter(Boolean).join("\n")}>
+          {msg}
+        </span>
+        {e.hint && <span className="dw-err dim">{e.hint}</span>}
+      </div>
     </Calm>
   );
 }

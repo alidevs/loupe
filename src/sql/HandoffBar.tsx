@@ -17,12 +17,12 @@ export function HandoffBar() {
           <div key={`${h.conn}|${h.at}`} className={`banner sql-agent ${c.environment === "production" ? "warn" : ""}`} role="note">
             <span className="banner-text">
               <b>From {h.client}:</b> “{h.title}” for {c.name}
-              {h.db ? ` · ${h.db}` : ""} <EnvBadge env={c.environment} /> {h.wanted ? "Opens in a query page once you connect." : "Nothing has run."}
+              {h.db ? ` · ${h.db}` : ""} <EnvBadge env={c.environment} /> {h.wanted ? "Nothing has run. It opens in a query page once you connect." : "Nothing has run."}
             </span>
-            <button className="btn outline" onClick={() => openHandoff(h)}>
+            <button className="btn outline" onClick={() => openHandoff(h)} aria-label={`Open “${h.title}” from ${h.client}`}>
               Open
             </button>
-            <button className="btn outline" onClick={() => discardHandoff(h)}>
+            <button className="btn outline" onClick={() => discardHandoff(h)} aria-label={`Discard “${h.title}”`}>
               Discard
             </button>
           </div>

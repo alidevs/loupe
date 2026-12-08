@@ -561,7 +561,7 @@ impl Scripts {
 pub fn review_for(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, stmts: &[(u32, String)], tx_open: bool) -> Review {
     let mut r = review(sess.engine(), stmts, &sess.database);
     r.blocked = if tx_open {
-        Some("A Smart Run transaction is open on this connection. Commit or Roll Back it first: a script never runs beside it, whose locks it could wait on.".into())
+        Some("A Smart Run transaction is open on this connection. Commit or Roll Back it first: a script never runs while one is open, because it could wait on that transaction's locks.".into())
     } else if scripts.running_on(&cfg.id) {
         Some("A script is already running on this connection.".into())
     } else {
@@ -716,7 +716,7 @@ fn summary(steps: &[Step], ended_open: Option<u32>) -> String {
         kept.push(format!("{} rolled back", if committed > 0 { rolled.to_string() } else { plural(rolled, "change") }));
     }
     if unknown > 0 {
-        kept.push(format!("{} unknown", if committed + rolled > 0 { unknown.to_string() } else { plural(unknown, "change") }));
+        kept.push(format!("{} with unknown outcome", if committed + rolled > 0 { unknown.to_string() } else { plural(unknown, "change") }));
     }
     let kept = if kept.is_empty() { "Nothing changed.".to_string() } else { format!("{}.", kept.join(", ")) };
     let kept = kept[..1].to_uppercase() + &kept[1..];
@@ -724,10 +724,10 @@ fn summary(steps: &[Step], ended_open: Option<u32>) -> String {
     let rest = if skipped > 0 { format!(" {} not run.", plural(skipped, "statement")) } else { String::new() };
     match steps.iter().find(|s| matches!(s.status, "failed" | "cancelled" | "unknown")) {
         Some(s) if s.status == "unknown" => format!("No answer came for statement {}. {kept}{rest} Check the database before running anything again.", s.n),
-        Some(s) if s.status == "cancelled" => format!("Cancelled at statement {}. {kept}{rest}", s.n),
+        Some(s) if s.status == "cancelled" => format!("Canceled at statement {}. {kept}{rest}", s.n),
         Some(s) => format!("Statement {} failed. {kept}{rest}", s.n),
-        None if steps.iter().all(|s| s.status == "skipped") => "Cancelled before the first statement. Nothing ran.".into(),
-        None if skipped > 0 => format!("Cancelled. {kept}{rest}"),
+        None if steps.iter().all(|s| s.status == "skipped") => "Canceled before the first statement. Nothing ran.".into(),
+        None if skipped > 0 => format!("Canceled. {kept}{rest}"),
         None => match ended_open {
             Some(b) => format!("Ran {}. {kept} The script ended inside the transaction begun at statement {b}, so it was rolled back, as when a client's input ends without COMMIT.", plural(steps.len(), "statement")),
             None => format!("Ran {}. {kept}", plural(steps.len(), "statement")),
@@ -781,7 +781,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
             Err(e) => {
                 for s in &mut steps {
                     s.status = "skipped";
-                    s.note = Some(format!("Not run: couldn't connect ({}).", e.message.trim_end_matches('.')));
+                    s.note = Some(format!("Not run: could not connect ({}).", e.message.trim_end_matches('.')));
                 }
                 return Err(e);
             }
@@ -794,7 +794,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
         let (mut lost, mut server_rolled_back) = (false, false);
         for (i, (n, sql)) in stmts.iter().enumerate() {
             if stop.is_none() && reason.lock().unwrap().is_some() {
-                stop = Some("Not run: the script was cancelled.".into());
+                stop = Some("Not run: the script was canceled.".into());
             }
             if let Some(why) = &stop {
                 steps[i].status = "skipped";
@@ -869,7 +869,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
                     let row_count = if e.columns.is_empty() { e.affected } else { e.count as u64 };
                     result = Some(Rows { command: db::command_of(sql), row_count, columns: e.columns, rows: e.rows, has_more: e.truncated, ms: e.ms, cap, explicit_limit: explicit });
                     if cancelled {
-                        stop = Some("Not run: the script was cancelled.".into());
+                        stop = Some("Not run: the script was canceled.".into());
                     }
                 }
                 Err(e) if e.kind == "connection" => {
@@ -898,7 +898,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
                         // A stop can reach MySQL as a schema change completes (and commits): only the schema can tell.
                         Ctl::Implicit if my && cancelled => {
                             t.fates[i] = Some(Fate::Unknown);
-                            steps[i].note = Some("Cancelled while it ran: MySQL may have completed it first. Check the schema.".into());
+                            steps[i].note = Some("Canceled while it ran: MySQL may have completed it first. Check the schema.".into());
                         }
                         // MySQL keeps what a statement changed in a table without transactions before it failed.
                         _ if nontx == Some(true) => {
@@ -909,7 +909,7 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
                     }
                     server_rolled_back = my && MY_ROLLED_BACK.contains(&code.as_str());
                     steps[i].error = Some(DbError { message: history::redact(&e.message, engine).into_owned(), ..e });
-                    stop = Some(if cancelled { "Not run: the script was cancelled.".into() } else { format!("Not run: statement {n} failed, and a script stops at its first error.") });
+                    stop = Some(if cancelled { "Not run: the script was canceled.".into() } else { format!("Not run: statement {n} failed, and a script stops at its first error.") });
                 }
             }
             for (s, f) in steps.iter_mut().zip(&t.fates) {
@@ -1576,7 +1576,7 @@ mod tests {
         assert_eq!(summary(&steps, None), "Statement 3 failed. 1 change committed, 1 rolled back. 1 statement not run.");
         steps[2].status = "unknown";
         steps[2].fate = Some(Unknown);
-        assert_eq!(summary(&steps, None), "No answer came for statement 3. 1 change committed, 1 rolled back, 1 unknown. 1 statement not run. Check the database before running anything again.");
+        assert_eq!(summary(&steps, None), "No answer came for statement 3. 1 change committed, 1 rolled back, 1 with unknown outcome. 1 statement not run. Check the database before running anything again.");
         let ok = vec![s("ok", Some(RolledBack)), s("ok", None)];
         assert_eq!(summary(&ok, Some(1)), "Ran 2 statements. 1 change rolled back. The script ended inside the transaction begun at statement 1, so it was rolled back, as when a client's input ends without COMMIT.");
         assert_eq!(summary(&[s("ok", None)], None), "Ran 1 statement. Nothing changed.");
@@ -2040,7 +2040,7 @@ mod live {
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
         assert_eq!(statuses(&u), ["ok", "ok", "cancelled", "skipped"], "{}", u.summary);
         assert_eq!(u.steps[1].fate, Some(RolledBack));
-        assert!(u.summary.starts_with("Cancelled at statement 3."), "{}", u.summary);
+        assert!(u.summary.starts_with("Canceled at statement 3."), "{}", u.summary);
         have(base).await;
 
         // A connection killed mid-statement (no answer): unknown, for a change on its own; never retried.

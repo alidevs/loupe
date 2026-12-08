@@ -303,7 +303,7 @@ pub async fn flush() -> Res<()> {
 
 async fn open(path: &PathBuf) -> Result<SqliteConnection, String> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     }
     let mut c = SqliteConnectOptions::new()
         .filename(path)
@@ -312,7 +312,7 @@ async fn open(path: &PathBuf) -> Result<SqliteConnection, String> {
         .synchronous(SqliteSynchronous::Normal)
         .connect()
         .await
-        .map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+        .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
     c.execute(
         "CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -326,7 +326,7 @@ async fn open(path: &PathBuf) -> Result<SqliteConnection, String> {
             WHERE origin = 'edit' AND params IS NOT NULL AND json_array_length(params) > 0 AND json_extract(params, '$[0]') IS NOT '(value not kept)';",
     )
     .await
-    .map_err(|e| format!("Cannot prepare {}: {e}", path.display()))?;
+    .map_err(|e| format!("Could not prepare {}: {e}", path.display()))?;
     Ok(c)
 }
 

@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowClockwise, ArrowSquareOut, CircleNotch, Copy, Info, LockSimple, MagnifyingGlass, Pause, Play, Pulse, WarningCircle, X } from "@phosphor-icons/react";
 import { api, requestId, type ActivitySession, type ActivitySnapshot, type ActivityWait, type DbError } from "../data/api";
 import { useLive } from "../data/live";
-import { grouped } from "../lib/format";
+import { duration, grouped, plural } from "../lib/format";
 import { useDb, useStore, writeClipboard } from "../store";
 import { InspectorPane } from "../browse/Inspector";
 import { ROW_H, rowWindow } from "../browse/cells";
@@ -25,6 +25,8 @@ const latest = new Map<string, { snap: ActivitySnapshot; at: number }>();
 const chosen = new Map<string, number>();
 
 const STATUS_LABEL: Record<Status, string> = { blocked: "Waiting on a lock", blocking: "Blocking others", active: "Running", "idle-tx": "Idle in transaction", idle: "Idle", hidden: "Details hidden", other: "" };
+/** The qualifier on counts that cover only the sessions this account can see. */
+const AMONG = "among sessions you can see";
 
 function useVisible() {
   const [v, setV] = useState(document.visibilityState !== "hidden");
@@ -105,7 +107,7 @@ export function ActivityView() {
         <header className="act-head">
           <div className="act-title">
             <Pulse size={15} weight="bold" />
-            <b>Activity</b>
+            <b>Sessions</b>
             <span className="act-conn">{conn.name}</span>
             <EnvBadge env={conn.environment} />
             {snap && <Scope snap={snap} />}
@@ -138,13 +140,13 @@ export function ActivityView() {
               {snap && <span className="dim"> The figures below are from {fmtDur(Date.now() - state.at)} ago.</span>}
             </span>
             <button className="btn outline" onClick={() => setNonce((n) => n + 1)} disabled={busy}>
-              Retry
+              Try again
             </button>
           </div>
         )}
         {!snap ? (
           state.error ? null : (
-            <div className="act-skel" aria-label="Reading the server's activity">
+            <div className="act-skel" aria-label="Reading the server's sessions">
               <i />
               <i />
               <i />
@@ -170,18 +172,19 @@ function Ago({ at }: { at: number }) {
     return () => window.clearInterval(t);
   }, []);
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
-  return <span className="mono">{s < 2 ? "just now" : `${s}s ago`}</span>;
+  return <span className="mono">{s < 2 ? "just now" : `${duration(s * 1000)} ago`}</span>;
 }
 
 /** Whose sessions these are: said plainly, so a partial view is never read as the whole server. */
 function Scope({ snap }: { snap: ActivitySnapshot }) {
   if (snap.scope === "server") return <span className="act-scope" data-tip={`Every session on the server, read as ${snap.user}`}>All sessions</span>;
-  if (snap.scope === "limited") return <span className="act-scope part" data-tip={snap.notes[0]}>Others' details hidden</span>;
+  if (snap.scope === "limited") return <span className="act-scope part" data-tip={snap.notes[0]}>Other users' details hidden</span>;
   return <span className="act-scope part" data-tip={snap.notes[0]}>Only {snap.user.split("@")[0]}'s sessions</span>;
 }
 
 function Body({ snap, g, byId, sel, onSelect, stale }: { snap: ActivitySnapshot; g: Graph; byId: Map<string, ActivitySession>; sel: string | null; onSelect: (id: string | null) => void; stale: boolean }) {
   const c = useMemo(() => countsOf(snap, g), [snap, g]);
+  const part = snap.scope !== "server";
   const forest = useMemo(() => forestOf(g), [g]);
   const [filter, setFilter] = useState<Filter>("all");
   const highlight = useMemo(() => new Set(sel ? [sel, ...chainOf(sel, g).map((x) => x.wait.blocker)] : []), [sel, g]);
@@ -197,12 +200,12 @@ function Body({ snap, g, byId, sel, onSelect, stale }: { snap: ActivitySnapshot;
         </div>
       )}
       <section className="act-ov" aria-label="Overview">
-        <Tile label="Connections" value={c.connections} sub={c.hidden ? `${c.hidden} without details` : snap.total > snap.sessions.length ? `first ${grouped(snap.sessions.length)} of ${grouped(snap.total)}` : "client sessions"} onClick={() => setFilter("all")} on={filter === "all"} />
-        <Tile label="Active" value={c.active} sub="running a statement" onClick={() => setFilter("active")} on={filter === "active"} />
-        <Tile label="Idle" value={c.idle} sub="waiting for the client" onClick={() => setFilter("idle")} on={filter === "idle"} />
-        <Tile label="Long-running" value={c.long} sub={`over ${fmtDur(LONG_QUERY_MS)}`} tone={c.long ? "warn" : undefined} onClick={() => setFilter("long")} on={filter === "long"} />
-        <Tile label="Blocked" value={snap.locks || snap.engine === "postgres" ? c.blocked : null} sub={snap.locks ? "waiting on a lock" : "lock waits not visible"} tone={c.blocked ? "bad" : undefined} onClick={() => setFilter("blocked")} on={filter === "blocked"} />
-        <Tile label="Idle in transaction" value={snap.transactions ? c.idleTx : null} sub={!snap.transactions ? "transactions not visible" : c.longIdleTx ? `${c.longIdleTx} over ${fmtDur(LONG_IDLE_TX_MS)}` : "holding a transaction open"} tone={c.longIdleTx ? "warn" : undefined} onClick={() => setFilter("idle-tx")} on={filter === "idle-tx"} />
+        <Tile label="All" tip="Show all sessions" value={c.connections} sub={c.hidden ? `${c.hidden} without details` : snap.total > snap.sessions.length ? `first ${grouped(snap.sessions.length)} of ${grouped(snap.total)}` : "client sessions"} onClick={() => setFilter("all")} on={filter === "all"} />
+        <Tile label="Active" tip="Show active sessions" value={c.active} sub={part ? AMONG : "running a statement"} onClick={() => setFilter("active")} on={filter === "active"} />
+        <Tile label="Idle" tip="Show idle sessions" value={c.idle} sub={part ? AMONG : "waiting for the client"} onClick={() => setFilter("idle")} on={filter === "idle"} />
+        <Tile label="Long-running" tip={part ? `Show long-running sessions (over ${fmtDur(LONG_QUERY_MS)})` : "Show long-running sessions"} value={c.long} sub={part ? AMONG : `over ${fmtDur(LONG_QUERY_MS)}`} tone={c.long ? "warn" : undefined} onClick={() => setFilter("long")} on={filter === "long"} />
+        <Tile label="Blocked" tip="Show blocked sessions" value={snap.locks || snap.engine === "postgres" ? c.blocked : null} sub={!snap.locks ? "lock waits not visible" : part ? AMONG : "waiting on a lock"} tone={c.blocked ? "bad" : undefined} onClick={() => setFilter("blocked")} on={filter === "blocked"} />
+        <Tile label="Idle in transaction" tip={part && c.longIdleTx ? `Show sessions idle in transaction (${c.longIdleTx} over ${fmtDur(LONG_IDLE_TX_MS)})` : "Show sessions idle in transaction"} value={snap.transactions ? c.idleTx : null} sub={!snap.transactions ? "transactions not visible" : part ? AMONG : c.longIdleTx ? `${c.longIdleTx} over ${fmtDur(LONG_IDLE_TX_MS)}` : "holding a transaction open"} tone={c.longIdleTx ? "warn" : undefined} onClick={() => setFilter("idle-tx")} on={filter === "idle-tx"} />
       </section>
       {forest.length > 0 && <Blocking forest={forest} g={g} byId={byId} sel={sel} highlight={highlight} onSelect={onSelect} />}
       <Sessions snap={snap} g={g} sel={sel} onSelect={onSelect} filter={filter} setFilter={setFilter} />
@@ -210,9 +213,9 @@ function Body({ snap, g, byId, sel, onSelect, stale }: { snap: ActivitySnapshot;
   );
 }
 
-function Tile({ label, value, sub, tone, onClick, on }: { label: string; value: number | null; sub: string; tone?: "warn" | "bad"; onClick: () => void; on: boolean }) {
+function Tile({ label, tip, value, sub, tone, onClick, on }: { label: string; tip: string; value: number | null; sub: string; tone?: "warn" | "bad"; onClick: () => void; on: boolean }) {
   return (
-    <button className={`act-tile${tone ? ` ${tone}` : ""}${on ? " on" : ""}`} onClick={onClick} aria-pressed={on} data-tip={`Show ${label.toLowerCase()} sessions`}>
+    <button className={`act-tile${tone ? ` ${tone}` : ""}${on ? " on" : ""}`} onClick={onClick} aria-pressed={on} data-tip={tip}>
       <span className="act-tl">{label}</span>
       <span className="act-tv">{value == null ? <span className="dim">–</span> : grouped(value)}</span>
       <span className="act-ts">{sub}</span>
@@ -232,7 +235,7 @@ function Blocking({ forest, g, byId, sel, highlight, onSelect }: { forest: Node[
         <LockSimple size={12} weight="bold" />
         Blocking
         <span className="act-hn">
-          {waiting} {waiting === 1 ? "session waits" : "sessions wait"} · {forest.length} {forest.length === 1 ? "root blocker" : "root blockers"}
+          {plural(waiting, "session")} {waiting === 1 ? "waits" : "wait"} · {plural(forest.length, "root blocker")}
         </span>
       </div>
       <div className="bk-list">
@@ -254,21 +257,21 @@ function BkNode({ n, depth, byId, sel, highlight, onSelect }: { n: Node; depth: 
     <>
       <button className={`bk-row${root ? " root" : ""}${n.id === sel ? " sel" : ""}${highlight.has(n.id) ? " hl" : ""}`} style={{ paddingLeft: 10 + depth * 22 }} onClick={() => onSelect(n.id)} disabled={!s}>
         {depth > 0 && <span className="bk-elbow" style={{ left: depth * 22 - 6 }} />}
-        <span className={`act-dot ${root ? "blocking" : "blocked"}`} />
+        <span className={`act-dot ${root ? "blocking" : "blocked"}`} role="img" aria-label={root ? STATUS_LABEL.blocking : STATUS_LABEL.blocked} />
         <span className="bk-id mono">{n.id}</span>
-        <span className="bk-who">{s ? `${s.user || "?"}${s.db ? ` · ${s.db}` : ""}` : "not visible to this account"}</span>
+        <span className="bk-who">{s ? `${s.user || "unknown user"}${s.db ? ` · ${s.db}` : ""}` : "not visible to this account"}</span>
         {root ? (
           s && (
             <span className={`bk-state${holdingIdle ? " warn" : ""}`}>
               {holdingIdle ? `idle in transaction ${fmtDur(s.xactMs ?? s.stateMs)}` : isActive(s) ? `running ${fmtDur(s.queryMs)}` : s.state || s.kind}
-              <span className="dim"> · blocks {n.weight}</span>
+              <span className="dim"> · blocks {plural(n.weight, "session")}</span>
             </span>
           )
         ) : (
           n.wait && (
             <span className="bk-state">
               waiting <b>{fmtDur(n.wait.waitMs)}</b> for {waitText(n.wait)}
-              {n.cycle && <span className="bad"> · deadlock</span>}
+              {n.cycle && <span className="bad"> · closes a deadlock cycle</span>}
               {n.also > 0 && <span className="dim"> · also waits for {n.also} more</span>}
             </span>
           )
@@ -349,7 +352,7 @@ function Sessions({ snap, g, sel, onSelect, filter, setFilter }: { snap: Activit
         <span className="grow" />
         <label className="field act-search">
           <MagnifyingGlass size={12} weight="bold" />
-          <input placeholder="Search sessions, users, SQL" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), (e.target as HTMLInputElement).blur())} spellCheck={false} />
+          <input placeholder="Search sessions, users, SQL" aria-label="Search sessions" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), (e.target as HTMLInputElement).blur())} spellCheck={false} />
         </label>
       </div>
       <div className="act-table" role="grid" aria-rowcount={rows.length}>
@@ -379,7 +382,7 @@ function Sessions({ snap, g, sel, onSelect, filter, setFilter }: { snap: Activit
           }}
         >
           {!rows.length ? (
-            <div className="act-empty">{snap.sessions.length ? "No sessions match." : snap.scope === "own" ? "No other sessions of this account are connected." : "No other sessions are connected."}</div>
+            <div className="act-empty">{snap.sessions.length ? "No sessions match. Clear the search or choose All." : snap.scope === "own" ? "No other sessions of this account are connected." : "No other sessions are connected."}</div>
           ) : (
             <>
               {start > 0 && <div style={{ height: start * ROW_H }} />}
@@ -396,7 +399,7 @@ function Sessions({ snap, g, sel, onSelect, filter, setFilter }: { snap: Activit
 }
 
 function StateBadge({ s, status }: { s: ActivitySession; status: Status }) {
-  const label = s.hidden ? "hidden" : idleInTx(s) ? (s.state.includes("aborted") ? "idle in tx (aborted)" : "idle in transaction") : s.state || s.kind;
+  const label = s.hidden ? "details hidden" : idleInTx(s) ? (s.state.includes("aborted") ? "idle in transaction (aborted)" : "idle in transaction") : s.state || s.kind;
   return <span className={`act-badge ${status}`}>{label}</span>;
 }
 
@@ -406,7 +409,7 @@ function Row({ s, status, sel, onClick }: { s: ActivitySession; status: Status; 
   const longTx = idleInTx(s) && (s.xactMs ?? 0) >= LONG_IDLE_TX_MS;
   return (
     <div className={`act-tr${sel ? " sel" : ""}${s.kind !== "client" ? " sys" : ""}`} role="row" aria-selected={sel} onClick={onClick} onDoubleClick={onClick}>
-      <span className={`act-dot ${status}`} data-tip={STATUS_LABEL[status] || undefined} />
+      <span className={`act-dot ${status}`} data-tip={STATUS_LABEL[status] || undefined} role={STATUS_LABEL[status] ? "img" : undefined} aria-label={STATUS_LABEL[status] || undefined} />
       <span className="mono">{s.id}</span>
       <span>
         <StateBadge s={s} status={status} />
@@ -444,7 +447,7 @@ function SessionInspector({ s, gone, snap, g, byId, onSelect, onClose }: { s: Ac
   const status = statusOf(s, g);
   const chain = chainOf(s.id, g);
   const blocking = g.down.get(s.id) ?? [];
-  const copy = () => s.sql && void writeClipboard(s.sql).then((ok) => useStore.getState().notify(ok ? "Copied SQL" : "The clipboard is not available"));
+  const copy = () => s.sql && void writeClipboard(s.sql).then((ok) => useStore.getState().notify(ok ? "Copied SQL" : "Could not copy. The clipboard is not available."));
   const toEditor = () => {
     if (!s.sql) return;
     useStore.getState().set({ sqlText: s.sql, sqlName: `Session ${s.id}` });
@@ -453,7 +456,7 @@ function SessionInspector({ s, gone, snap, g, byId, onSelect, onClose }: { s: Ac
   return (
     <div className="si">
       <div className="si-head">
-        <span className={`act-dot ${status}`} />
+        <span className={`act-dot ${status}`} role={STATUS_LABEL[status] ? "img" : undefined} aria-label={STATUS_LABEL[status] || undefined} />
         <h2 className="si-title">
           Session <span className="mono">{s.id}</span>
         </h2>
@@ -531,7 +534,7 @@ function SessionInspector({ s, gone, snap, g, byId, onSelect, onClose }: { s: Ac
                 return (
                   <li key={w.waiter}>
                     <button className="si-link" onClick={() => b && onSelect(b.id)} disabled={!b}>
-                      <span className="mono">{w.waiter}</span> {b ? `${b.user}${b.db ? ` · ${b.db}` : ""}` : "not visible"}
+                      <span className="mono">{w.waiter}</span> {b ? `${b.user}${b.db ? ` · ${b.db}` : ""}` : "not visible to this account"}
                     </button>
                     <span className="si-why">
                       waiting <b>{fmtDur(w.waitMs)}</b> for {waitText(w)}
@@ -558,7 +561,7 @@ function SessionInspector({ s, gone, snap, g, byId, onSelect, onClose }: { s: Ac
                   <Copy size={12} /> Copy SQL
                 </button>
                 <button className="btn" onClick={toEditor} data-tip="Opens a new query page with this SQL. Nothing runs until you run it.">
-                  <ArrowSquareOut size={12} /> Open SQL in Editor
+                  <ArrowSquareOut size={12} /> Open in new query
                 </button>
               </div>
             </>

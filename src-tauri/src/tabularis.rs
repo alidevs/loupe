@@ -146,7 +146,7 @@ fn endpoint(engine: &str, host: &str, port: u16, user: &str, database: &str) -> 
 /// `file` is the export's file name, `text` its contents (read by the caller from the file the user picked).
 fn parse(file: &str, text: &str, existing: &[ConnConfig]) -> Res<(String, Vec<Parsed>)> {
     let root: Value = serde_json::from_str(text).map_err(|_| DbError::input("This file is not valid JSON."))?;
-    let conns = root.get("connections").and_then(Value::as_array).ok_or_else(|| DbError::input("This is not a Tabularis connections export: it has no \"connections\" list."))?;
+    let conns = root.get("connections").and_then(Value::as_array).ok_or_else(|| DbError::input("This is not a Tabularis connections export: it has no “connections” list."))?;
     let groups: HashMap<&str, &str> = root
         .get("groups")
         .and_then(Value::as_array)
@@ -203,7 +203,7 @@ fn parse(file: &str, text: &str, existing: &[ConnConfig]) -> Res<(String, Vec<Pa
             }
             let user = s(p, "username").to_string();
             if user.is_empty() {
-                blockers.push("No user name.".into());
+                blockers.push("No user.".into());
             }
 
             // Transports and authentication Loupe cannot reproduce: importing them as a direct
@@ -224,14 +224,14 @@ fn parse(file: &str, text: &str, existing: &[ConnConfig]) -> Res<(String, Vec<Pa
                 blockers.push("Uses the MySQL cleartext authentication plugin, which is not supported.".into());
             }
             if !s(p, "connection_uri").is_empty() || !s(p, "connectionUri").is_empty() {
-                blockers.push("Is defined by a connection URI, which is not imported.".into());
+                blockers.push("Defined by a connection URI, which is not imported.".into());
             }
 
             // TLS: never weaker than Tabularis's. An unknown mode is one Tabularis itself refuses.
             let raw_tls = s(p, "ssl_mode");
             let ssl = tls(engine, raw_tls);
             if ssl.is_none() {
-                blockers.push(format!("Unknown TLS mode \"{raw_tls}\"."));
+                blockers.push(format!("Unknown TLS mode “{raw_tls}”."));
             }
             let verifies = matches!(ssl, Some("verify-ca" | "verify-full"));
             if ssl != Some("disable") && (!s(p, "ssl_cert").is_empty() || !s(p, "ssl_key").is_empty()) {
@@ -265,7 +265,7 @@ fn parse(file: &str, text: &str, existing: &[ConnConfig]) -> Res<(String, Vec<Pa
                 }
             }
             if password.is_none() {
-                notes.push("No password in the export; you are asked for it when you connect.".into());
+                notes.push("No password in the export. Loupe asks for it when you connect.".into());
             }
 
             let status = if blockers.is_empty() { "new" } else { "unsupported" };
@@ -359,7 +359,7 @@ pub fn import(file: &str, text: &str, dir: &Path, keys: &[String], environments:
             }
             added.push((cfg.id.clone(), pw.clone()));
         }
-        let msg = if password.is_some() { "Imported. Password saved in the Keychain." } else { "Imported without a password; you are asked for it when you connect." };
+        let msg = if password.is_some() { "Imported. Password saved in the Keychain." } else { "Imported without a password. Loupe asks for it when you connect." };
         outcomes.push(outcome("imported", msg.into(), Some(cfg.id.clone())));
         all.push(cfg);
     }

@@ -43,7 +43,7 @@ interface Flight {
   reject: (e: unknown) => void;
 }
 
-export const CANCELLED: DbError = { kind: "cancelled", message: "Cancelled.", code: null, position: null, detail: null, hint: null };
+export const CANCELLED: DbError = { kind: "cancelled", message: "Canceled.", code: null, position: null, detail: null, hint: null };
 
 export class Runner {
   private flights = new Map<string, Flight>();

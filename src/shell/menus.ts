@@ -6,12 +6,12 @@ import { openSqlEditor, openWorkspace, pageLoc, useStore } from "../store";
 import { openMenu } from "../ui/ContextMenu";
 import { isPinned, togglePin, type Pin } from "./pins";
 
-type At = { clientX: number; clientY: number };
+type At = Parameters<typeof openMenu>[0];
 const icon = (C: typeof Code) => createElement(C, { size: 14 });
 
 /** Right-click on a pinned table whose table is gone: only Unpin. */
 export function stalePinMenu(e: At, pins: string, p: Pin) {
-  openMenu(e, [{ label: "Unpin", icon: icon(PushPinSlash), action: () => togglePin(pins, p) }]);
+  openMenu(e, [{ label: "Unpin from Sidebar", icon: icon(PushPinSlash), action: () => togglePin(pins, p) }]);
 }
 
 /** Fired to put a table's name into the query in front; the query workspace inserts it at the caret. */
@@ -38,13 +38,13 @@ export function tableMenu(e: At, t: Table, engine: Engine, pins?: string) {
   const hasQuery = s.pages.some((p) => pageLoc(s, p)?.ws === "sql");
   const pinned = !!pins && isPinned(pins, t);
   openMenu(e, [
-    { label: "Open in Browser", icon: icon(ArrowSquareOut), action: () => useStore.getState().openPage({ ws: "browse", table: t.id, pk: null }) },
-    { label: "Insert name into query", icon: icon(TextAa), disabled: !hasQuery, hint: hasQuery ? undefined : "no query page is open", action: () => insertName(sqlName(engine, t)) },
-    ...(pins ? (["-", { label: pinned ? "Unpin" : "Pin to sidebar", icon: icon(pinned ? PushPinSlash : PushPin), action: () => togglePin(pins, t) }] as const) : []),
+    { label: "Browse Rows", icon: icon(ArrowSquareOut), action: () => useStore.getState().openPage({ ws: "browse", table: t.id, pk: null }) },
+    { label: "Insert Name into Query", icon: icon(TextAa), disabled: !hasQuery, hint: hasQuery ? undefined : "No query page open", action: () => insertName(sqlName(engine, t)) },
+    ...(pins ? (["-", { label: pinned ? "Unpin from Sidebar" : "Pin to Sidebar", icon: icon(pinned ? PushPinSlash : PushPin), action: () => togglePin(pins, t) }] as const) : []),
   ]);
 }
 
 /** Right-click on a database name: a query page of its own in that database. `done` runs when the item is chosen (a list that opened the menu closes). */
 export function databaseMenu(e: At, database: string, done?: () => void) {
-  openMenu(e, [{ label: "Open SQL Editor", icon: icon(Code), action: () => (done?.(), openSqlEditor(database)) }]);
+  openMenu(e, [{ label: `New Query in ${database}`, icon: icon(Code), action: () => (done?.(), openSqlEditor(database)) }]);
 }

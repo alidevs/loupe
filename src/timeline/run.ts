@@ -172,7 +172,7 @@ async function loop(key: string, db: Database, fetcher: Fetcher) {
         s.error = undefined;
       }
       if (root && !added.length && !failed) {
-        bump(key, { error: { kind: "input", message: "This record is no longer in the table (or this account cannot see it).", code: null, position: null, detail: null, hint: null } });
+        bump(key, { error: { kind: "input", message: "It is no longer in the table, or this account cannot see it.", code: null, position: null, detail: null, hint: null } });
         break;
       }
       if (added.length) {
@@ -212,8 +212,10 @@ function requeue(key: string, db: Database, fetcher: Fetcher, pick: (s: Step) =>
 export const explore = (key: string, db: Database, fetcher: Fetcher, ids: string[]) => requeue(key, db, fetcher, (s) => ids.includes(s.id) && s.status === "available");
 /** Read up to MORE_ROWS rows of a capped step. */
 export const more = (key: string, db: Database, fetcher: Fetcher, id: string) => requeue(key, db, fetcher, (s) => s.id === id && s.status === "capped", { limit: MORE_ROWS });
+/** The time limit a failed or timed-out step gets when it is tried again. */
+export const RETRY_MS = 20_000;
 /** Try a failed or timed-out step again, with more time. */
-export const retry = (key: string, db: Database, fetcher: Fetcher, id: string) => requeue(key, db, fetcher, (s) => s.id === id && (s.status === "failed" || s.status === "timeout"), { timeoutMs: 20_000 });
+export const retry = (key: string, db: Database, fetcher: Fetcher, id: string) => requeue(key, db, fetcher, (s) => s.id === id && (s.status === "failed" || s.status === "timeout"), { timeoutMs: RETRY_MS });
 /** Continue after Cancel or a used-up budget. */
 export function resume(key: string, db: Database, fetcher: Fetcher) {
   const tl = get(key);

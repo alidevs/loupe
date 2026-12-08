@@ -4,7 +4,7 @@ import { CaretDown, Copy, MagnifyingGlass, Robot, X } from "@phosphor-icons/reac
 import { api, type AiActivity, type AiActivityQuery, type AiStatus } from "../data/api";
 import { errorText, serviceLine, useAi, useAiWatch } from "../data/ai";
 import { useLive } from "../data/live";
-import { duration, grouped, relative } from "../lib/format";
+import { clock, dateTime, dayDate, grouped, plural, relative, took } from "../lib/format";
 import { copy, useStore } from "../store";
 import { EnvBadge } from "../ui/Env";
 import { Seg, useSheetEscape } from "../ui/Controls";
@@ -30,27 +30,26 @@ const TOOLS: readonly (readonly [string, string])[] = [
   ["update_dashboard_widget", "Update widget"],
   ["remove_dashboard_widget", "Remove widget"],
   ["manage_dashboard_variables", "Variables"],
+  ["open_in_loupe", "Hand over SQL"],
   ["connect", "Connect"],
   ["permission", "Permission"],
 ];
-const TOOL = Object.fromEntries(TOOLS) as Record<string, string>;
+// "export" appears only in the live list: a finished export is recorded as execute_query.
+const TOOL = Object.fromEntries([...TOOLS, ["export", "Export"]]) as Record<string, string>;
 const STATUS: readonly (readonly [AiStatus | "", string])[] = [
   ["", "All"],
-  ["ok", "OK"],
+  ["ok", "Succeeded"],
   ["error", "Failed"],
   ["blocked", "Blocked"],
-  ["cancelled", "Cancelled"],
+  ["cancelled", "Canceled"],
   ["unknown", "Outcome unknown"],
 ];
-const WORD: Record<AiStatus, string> = { ok: "Succeeded", error: "Failed", blocked: "Blocked", cancelled: "Cancelled", unknown: "Outcome unknown" };
+const WORD: Record<AiStatus, string> = { ok: "Succeeded", error: "Failed", blocked: "Blocked", cancelled: "Canceled", unknown: "Outcome unknown" };
 
 type Item = { day: string; key: string } | { e: AiActivity };
 
-const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour12: false });
-const full = (at: number) => new Date(at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "medium" });
-const took = (ms: number) => (ms < 1000 ? `${ms} ms` : ms < 60_000 ? `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s` : duration(ms));
 const oneLine = (sql: string) => sql.trim().split("\n", 1)[0].replace(/\s+/g, " ");
-const outcome = (e: AiActivity) => (e.status !== "ok" ? WORD[e.status] : e.rows != null ? `${grouped(e.rows)} ${e.rows === 1 ? "row" : "rows"}` : e.affected != null ? `${grouped(e.affected)} changed` : "");
+const outcome = (e: AiActivity) => (e.status !== "ok" ? WORD[e.status] : e.rows != null ? plural(e.rows, "row") : e.affected != null ? `${plural(e.affected, "row")} affected` : "");
 
 function dayLabel(at: number) {
   const d = new Date(at);
@@ -58,7 +57,7 @@ function dayLabel(at: number) {
   const diff = Math.round((new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86_400_000);
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
-  return d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", year: d.getFullYear() === t.getFullYear() ? undefined : "numeric" });
+  return dayDate(at);
 }
 
 /** Mounted once by the shell; draws the sheet while the store's aiActivityOpen is set (Settings → AI Access, or the palette). */
@@ -137,7 +136,7 @@ function Live() {
           </span>
           <span className="ai-ms mono">{took(Math.max(0, now - q.started))}</span>
           <span className="ai-sql mono">{q.sql ? oneLine(q.sql) : ""}</span>
-          <button className="btn outline" onClick={() => void act(() => api.aiCancel(q.id))}>
+          <button className="btn outline" aria-label={`Cancel ${q.operation} from ${q.client} on ${q.connName}`} data-tip="Stops this statement. A write rolls back, except MySQL schema changes, which commit by themselves." onClick={() => void act(() => api.aiCancel(q.id))}>
             Cancel
           </button>
         </div>
@@ -145,15 +144,15 @@ function Live() {
       {sessions.map((s) => (
         <div key={s.id} className="ai-live-row">
           <span className="ai-who">{s.client}</span>
-          <span className="ai-sess dim">
-            Started by {s.launcher || "an unknown process"} · pid {s.pid} · since {clock(s.started)}
+          <span className="ai-sess dim" data-tip="The program that launched Loupe's bridge, as macOS reports it. Any program running as you can start the bridge, so this is a record, not proof.">
+            Started by {s.launcher || "an unknown program"} · bridge pid {s.pid} · since {clock(s.started)}
           </span>
-          <button className="btn outline" onClick={() => void act(() => api.aiEndSession(s.id))}>
+          <button className="btn outline" aria-label={`End ${s.client} session started ${clock(s.started)}`} data-tip="Disconnects this agent session and stops its running statements. The agent can reconnect; to block it, revoke it in Settings → AI Access." onClick={() => void act(() => api.aiEndSession(s.id))}>
             End session
           </button>
         </div>
       ))}
-      {err && <p className="ai-err">{err}</p>}
+      {err && <p className="ai-err" role="alert">{err}</p>}
     </section>
   );
 }
@@ -271,22 +270,26 @@ function History() {
 
   const clientOpts = useMemo(() => {
     const m = new Map<string, string>(clients.flatMap((c) => (c.clientId ? [[c.clientId, c.label] as const] : [])));
-    for (const e of list.rows) if (e.clientId && !m.has(e.clientId)) m.set(e.clientId, `${e.clientName} (removed)`);
+    for (const e of list.rows) if (e.clientId && !m.has(e.clientId)) m.set(e.clientId, e.clientId === "loupe" ? "Loupe (settings changes)" : e.clientName.startsWith("Unverified (") ? e.clientName : `${e.clientName} (revoked)`);
     return [...m];
   }, [clients, list.rows]);
   const connOpts = useMemo(() => {
     const m = new Map<string, string>(configs.map((c) => [c.id, c.name] as const));
-    for (const e of list.rows) if (e.connId && !m.has(e.connId)) m.set(e.connId, `${e.connName ?? "Unknown"} (removed)`);
+    for (const e of list.rows) if (e.connId && !m.has(e.connId)) m.set(e.connId, `${e.connName ?? "Unknown connection"} (deleted)`);
     return [...m];
   }, [configs, list.rows]);
 
   const entry = list.rows.find((e) => e.id === sel) ?? null;
+  const stop = entry?.id ?? list.rows[0]?.id;
   const move = (dir: 1 | -1) => {
-    const i = list.rows.findIndex((r) => r.id === sel);
+    const from = list.rows.findIndex((r) => `ai-${r.id}` === document.activeElement?.id);
+    const i = from >= 0 ? from : list.rows.findIndex((r) => r.id === sel);
     const next = list.rows[Math.min(list.rows.length - 1, Math.max(0, i + dir))];
     if (!next) return;
     setSel(next.id);
-    document.getElementById(`ai-${next.id}`)?.scrollIntoView({ block: "nearest" });
+    const row = document.getElementById(`ai-${next.id}`);
+    row?.focus();
+    row?.scrollIntoView({ block: "nearest" });
   };
 
   const filtered = !!(needle || clientId || connId || tool || status);
@@ -301,7 +304,7 @@ function History() {
         <Select value={connId} onChange={setConnId} all="All connections" options={connOpts} label="Connection" />
         <Select value={tool} onChange={setTool} all="All tools" options={TOOLS} label="Tool" />
         <Seg label="Status" value={status} options={STATUS} onChange={setStatus} />
-        <span className="ai-count dim">{loading && !list.rows.length ? "" : `${grouped(list.rows.length)}${list.done ? "" : "+"} ${list.rows.length === 1 && list.done ? "operation" : "operations"}`}</span>
+        <span className="ai-count dim" role="status">{loading && !list.rows.length ? "" : list.done ? plural(list.rows.length, "operation") : `${grouped(list.rows.length)}+ operations`}</span>
       </div>
 
       <div className="ai-body">
@@ -319,7 +322,8 @@ function History() {
           </div>
           <div
             className="ai-list"
-            tabIndex={0}
+            role="group"
+            aria-label="Recorded operations"
             onKeyDown={(ev) => {
               if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
                 ev.preventDefault();
@@ -329,8 +333,8 @@ function History() {
           >
             {items.map((it) =>
               "e" in it ? (
-                <button key={it.e.id} id={`ai-${it.e.id}`} className={`ai-cols ai-row${it.e.id === sel ? " on" : ""}`} data-status={it.e.status} onClick={() => setSel(it.e.id)}>
-                  <span className="ai-time mono" data-tip={`${full(it.e.at)}\n${relative(it.e.at)}`}>
+                <button key={it.e.id} id={`ai-${it.e.id}`} className={`ai-cols ai-row${it.e.id === sel ? " on" : ""}`} data-status={it.e.status} tabIndex={it.e.id === stop ? 0 : -1} aria-current={it.e.id === sel ? "true" : undefined} onClick={() => setSel(it.e.id)}>
+                  <span className="ai-time mono" data-tip={`${dateTime(it.e.at)}\n${relative(it.e.at)}`}>
                     {clock(it.e.at)}
                   </span>
                   <span className="ai-cell">{it.e.clientName}</span>
@@ -341,8 +345,8 @@ function History() {
                   <span className="ai-cell">{TOOL[it.e.tool] ?? it.e.tool}</span>
                   <span className="ai-op mono">{it.e.operation}</span>
                   <span className="ai-r ai-ms mono">{took(it.e.ms)}</span>
-                  <span className="ai-r ai-ms ai-res mono">{outcome(it.e)}</span>
-                  <span className="ai-sd" data-status={it.e.status} />
+                  <span className="ai-r ai-ms ai-res mono" aria-hidden={it.e.status === "ok" ? undefined : true}>{outcome(it.e)}</span>
+                  <span className="ai-sd" data-status={it.e.status} role="img" aria-label={WORD[it.e.status]} data-tip={WORD[it.e.status]} />
                   <span className="ai-sql mono">{it.e.sql ? oneLine(it.e.sql) : ""}</span>
                 </button>
               ) : (
@@ -354,7 +358,7 @@ function History() {
             {!list.rows.length && (
               <div className="ai-blank">
                 <Robot size={22} />
-                {error ? <p className="ai-err">{error}</p> : loading ? <p>Loading</p> : filtered ? <p>No operations match these filters.</p> : <p>What agents run through Loupe MCP shows up here.</p>}
+                {error ? <p className="ai-err" role="alert">{error}</p> : loading ? <p>Loading…</p> : filtered ? <p>No operations match these filters.</p> : <p>No agent operations yet. Anything agents run through Loupe MCP, and each change to access in Settings, is recorded here.</p>}
               </div>
             )}
             {!list.done && list.rows.length > 0 && (
@@ -402,13 +406,13 @@ function Detail({ e }: { e: AiActivity }) {
       <dl className="ai-facts">
         <dt>When</dt>
         <dd>
-          {full(e.at)} <span className="dim">{relative(e.at)}</span>
+          {dateTime(e.at)} <span className="dim">{relative(e.at)}</span>
         </dd>
         <dt>Agent</dt>
         <dd>{e.clientName}</dd>
         {e.launcher && (
           <>
-            <dt>Started by</dt>
+            <dt data-tip="The program that launched Loupe's bridge, as macOS reports it. Any program running as you can start the bridge, so this is a record, not proof.">Started by</dt>
             <dd className="mono">{e.launcher}</dd>
           </>
         )}
@@ -424,7 +428,7 @@ function Detail({ e }: { e: AiActivity }) {
         </dd>
         <dt>Tool</dt>
         <dd>
-          {TOOL[e.tool] ?? e.tool} <span className="dim mono">{e.tool}</span>
+          {TOOL[e.tool] ?? e.tool} {(TOOL[e.tool] ?? e.tool).toLowerCase() !== e.tool && <span className="dim mono">{e.tool}</span>}
         </dd>
         <dt>Took</dt>
         <dd className="mono">{took(e.ms)}</dd>
@@ -436,7 +440,7 @@ function Detail({ e }: { e: AiActivity }) {
         )}
         {e.affected != null && (
           <>
-            <dt>Changed</dt>
+            <dt>Rows affected</dt>
             <dd className="mono">{grouped(e.affected)}</dd>
           </>
         )}

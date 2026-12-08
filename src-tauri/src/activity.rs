@@ -252,7 +252,7 @@ async fn pg_snapshot(sess: &Session, reg: &crate::db::Registry, rid: &str, timeo
         match read(sess, reg, rid, PG_WAITING, &[Bind::Text(format!("{{{}}}", waiters.join(",")))], timeout_ms).await {
             Ok(w) => w,
             Err(e) if denied(&e) => {
-                notes.push("What each waiting session waits for is not shown: the account cannot read pg_locks.".into());
+                notes.push("What each waiting session waits for is not shown: this account cannot read pg_locks.".into());
                 vec![]
             }
             Err(e) => return Err(e),

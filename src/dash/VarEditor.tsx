@@ -8,7 +8,8 @@ import type { Database } from "../data/model";
 import { SqlEditor, type SqlEditorApi } from "../sql/SqlEditor";
 import { newVar, VAR_TYPES, type Dashboard, type DashVar, type VarType } from "./model";
 import { CANCELLED, type Runner } from "./run";
-import { bind, namesOf, PRESETS, refs, usedVars, varProblems as problems, type Values } from "./vars";
+import { andList, bind, idleText, namesOf, PRESETS, refs, unknownText, usedVars, varProblems as problems, type Idle, type Values } from "./vars";
+import { plural } from "../lib/format";
 
 const optionsText = (o: DashVar["options"]) => (o ?? []).map((x) => (x.label && x.label !== x.value ? `${x.value} | ${x.label}` : x.value)).join("\n");
 const parseOptions = (s: string) =>
@@ -22,7 +23,7 @@ const parseOptions = (s: string) =>
       return { value, label: i < 0 ? value : l.slice(i + 1).trim() || value };
     });
 
-export function VarEditor({ d, conn, runner, values, onDone, onCancel }: { d: Dashboard; conn: ConnConfig; runner: Runner | null; values: Values; onDone: (vars: DashVar[]) => void; onCancel: () => void }) {
+export function VarEditor({ d, conn, runner, idle, values, onDone, onCancel }: { d: Dashboard; conn: ConnConfig; runner: Runner | null; idle: Idle | null; values: Values; onDone: (vars: DashVar[]) => void; onCancel: () => void }) {
   const [vars, setVars] = useState<DashVar[]>(() => structuredClone(d.variables));
   const [sel, setSel] = useState<string | null>(vars[0]?.id ?? null);
   const v = vars.find((x) => x.id === sel) ?? null;
@@ -53,7 +54,7 @@ export function VarEditor({ d, conn, runner, values, onDone, onCancel }: { d: Da
           </div>
         </div>
         <div className="ve-body">
-          <nav className="ve-list" aria-label="Variables">
+          <nav className="ve-list" aria-label="Variable list">
             {vars.map((x) => (
               <button key={x.id} className={`ve-item${x.id === sel ? " on" : ""}${bad[x.id] ? " bad" : ""}`} onClick={() => setSel(x.id)}>
                 <span className="ve-n">{x.label || x.name}</span>
@@ -96,7 +97,7 @@ export function VarEditor({ d, conn, runner, values, onDone, onCancel }: { d: Da
                 </div>
                 {renamedFrom && users(renamedFrom) > 0 && (
                   <div className="cs-note">
-                    {users(renamedFrom)} {users(renamedFrom) === 1 ? "widget uses" : "widgets use"} :{renamedFrom.name}; update {users(renamedFrom) === 1 ? "its" : "their"} SQL to the new name.
+                    {plural(users(renamedFrom), "widget")} {users(renamedFrom) === 1 ? "uses" : "use"} :{renamedFrom.name}; update {users(renamedFrom) === 1 ? "its" : "their"} SQL to the new name.
                   </div>
                 )}
                 <div className="cs-two">
@@ -116,10 +117,10 @@ export function VarEditor({ d, conn, runner, values, onDone, onCancel }: { d: Da
                     <span className="label">When it has no value</span>
                     <div className="seg dseg we-seg" role="radiogroup" aria-label="When it has no value">
                       <button className={!v.required ? "on" : ""} onClick={() => set({ required: false })} role="radio" aria-checked={!v.required}>
-                        Bind NULL
+                        Any (bind NULL)
                       </button>
                       <button className={v.required ? "on" : ""} onClick={() => set({ required: true })} role="radio" aria-checked={v.required}>
-                        Wait for one
+                        Require a value
                       </button>
                     </div>
                   </div>
@@ -147,25 +148,25 @@ export function VarEditor({ d, conn, runner, values, onDone, onCancel }: { d: Da
                     <textarea className="ve-opts mono" defaultValue={optionsText(v.options)} onChange={(e) => set({ options: parseOptions(e.target.value) })} spellCheck={false} aria-label="Choices" />
                   </label>
                 )}
-                {v.type === "query" && <QueryOptions key={v.id} v={v} vars={vars} set={set} conn={conn} runner={runner} values={values} />}
+                {v.type === "query" && <QueryOptions key={v.id} v={v} vars={vars} set={set} conn={conn} runner={runner} idle={idle} values={values} />}
                 <Default v={v} set={set} />
                 {bad[v.id] && <div className="cs-result bad">{bad[v.id]}</div>}
                 <div className="ve-foot">
                   <button className="btn" onClick={() => remove(v.id)}>
                     <Trash size={12} /> Remove variable
                   </button>
-                  {users(v) > 0 && <span className="dim">Used by {users(v)} {users(v) === 1 ? "widget" : "widgets"}.</span>}
+                  {users(v) > 0 && <span className="dim">Used by {plural(users(v), "widget")}.</span>}
                 </div>
               </>
             )}
           </div>
         </div>
         <div className="cs-foot">
-          <div className="cs-left">{bad[""] && <span className="ve-err">{bad[""]}</span>}</div>
+          <div className="cs-left"><Problem bad={bad} vars={vars} /></div>
           <button className="btn" onClick={onCancel}>
             Cancel
           </button>
-          <button className="btn primary" disabled={Object.keys(bad).length > 0} onClick={() => onDone(vars)} data-tip={Object.values(bad)[0]}>
+          <button className="btn primary" disabled={Object.keys(bad).length > 0} onClick={() => onDone(vars)} aria-describedby={Object.keys(bad).length > 0 ? "ve-problem" : undefined}>
             Done
           </button>
         </div>
@@ -236,17 +237,29 @@ function Default({ v, set }: { v: DashVar; set: (p: Partial<DashVar>) => void })
   );
 }
 
-function QueryOptions({ v, vars, set, conn, runner, values }: { v: DashVar; vars: DashVar[]; set: (p: Partial<DashVar>) => void; conn: ConnConfig; runner: Runner | null; values: Values }) {
+/** The first problem that keeps Done off, named by its variable: "Region: Add at least one choice." It is text, so it needs no hover. */
+function Problem({ bad, vars }: { bad: Record<string, string>; vars: DashVar[] }) {
+  const [id, msg] = Object.entries(bad)[0] ?? [];
+  if (!msg) return null;
+  const v = vars.find((x) => x.id === id);
+  return (
+    <span className="ve-err" id="ve-problem" role="alert">
+      {id ? `${v?.label || v?.name}: ${msg}` : msg}
+    </span>
+  );
+}
+
+function QueryOptions({ v, vars, set, conn, runner, idle, values }: { v: DashVar; vars: DashVar[]; set: (p: Partial<DashVar>) => void; conn: ConnConfig; runner: Runner | null; idle: Idle | null; values: Values }) {
   const db: Database = useLive((s) => s.sessions[conn.id]?.db) ?? { name: "", engine: conn.engine, schemas: [], tables: [] };
   const ed = useRef<SqlEditorApi>(null);
   const [t, setT] = useState<{ busy: boolean; r: DashResult | null; err: DbError | string | null }>({ busy: false, r: null, err: null });
   const others = vars.filter((x) => x.id !== v.id).flatMap(namesOf);
   const searchable = refs(v.sql ?? "", conn.engine).includes("search");
   const test = () => {
-    if (!runner) return setT({ busy: false, r: null, err: "Connect to test the query." });
+    if (!runner) return setT({ busy: false, r: null, err: idleText(idle, "test the query") });
     const b = bind(vars, values, v.sql ?? "", conn.engine, searchable ? [{ name: "search", kind: "text", value: "" }] : []);
-    if (b.unknown.length) return setT({ busy: false, r: null, err: `:${b.unknown[0]} is not a variable.` });
-    if (b.missing.length) return setT({ busy: false, r: null, err: `Give ${b.missing.map((m) => m.label || m.name).join(" and ")} a value first.` });
+    if (b.unknown.length) return setT({ busy: false, r: null, err: unknownText(b.unknown[0]) });
+    if (b.missing.length) return setT({ busy: false, r: null, err: `Set ${andList(b.missing.map((m) => m.label || m.name))} first.` });
     setT({ busy: true, r: null, err: null });
     runner
       .run(`vartest:${v.id}`, { sql: v.sql ?? "", params: b.params, purpose: "options", limit: v.maxOptions ?? null })
@@ -271,20 +284,20 @@ function QueryOptions({ v, vars, set, conn, runner, values }: { v: DashVar; vars
           {t.busy ? <CircleNotch size={12} className="spin" /> : null} Test
         </button>
         <label className="ve-max">
-          <span className="dim">At most</span>
+          <span className="dim">Choices returned when the query has no LIMIT:</span>
           <span className="field">
-            <input inputMode="numeric" value={v.maxOptions ?? ""} placeholder="100" onChange={(e) => set({ maxOptions: /^\d+$/.test(e.target.value) ? Math.min(1000, Math.max(1, +e.target.value)) : undefined })} aria-label="Most options" />
+            <input inputMode="numeric" value={v.maxOptions ?? ""} placeholder="100" onChange={(e) => set({ maxOptions: /^\d+$/.test(e.target.value) ? Math.min(1000, Math.max(1, +e.target.value)) : undefined })} aria-label="Maximum choices" />
           </span>
-          <span className="dim">choices (1,000 at most)</span>
+          <span className="dim">(up to 1,000)</span>
         </label>
       </div>
-      <div className="cs-note">{searchable ? "Searchable: the text typed into the list is bound as :search, so the database does the filtering." : "Add :search to make the list searchable on the server, e.g. where name ilike '%' || :search || '%'."} A query without LIMIT is limited by the server; one that cannot be is refused.</div>
+      <div className="cs-note">{searchable ? "Searchable: the text typed into the list is bound as :search, so the database does the filtering." : "Add :search to make the list searchable on the server, e.g. where name ilike '%' || :search || '%'."} Without a LIMIT, the number above caps the choices; on MySQL, queries other than SELECT and WITH need a LIMIT.</div>
       {t.err && <div className="cs-result bad">{typeof t.err === "string" ? t.err : t.err.message}</div>}
       {t.r && (
         <div className="cs-result ok">
           <div>
             <b>
-              {t.r.rows.length.toLocaleString("en-US")} {t.r.rows.length === 1 ? "choice" : "choices"}
+              {plural(t.r.rows.length, "choice")}
               {t.r.truncated ? ` (more exist; the first ${t.r.cap.toLocaleString("en-US")})` : ""}
             </b>
             {!cols.includes("value") && t.r.columns.length > 1 && <div className="cs-result-detail">No column is named value: the first column is used.</div>}

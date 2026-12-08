@@ -3,7 +3,7 @@ import { LinkBreak, Rows } from "@phosphor-icons/react";
 import type { Column, Table } from "../data/model";
 import { incoming, outgoing } from "../data/model";
 import { useDb, useLoc, useStore } from "../store";
-import { bytes, count } from "../lib/format";
+import { bytes, count, plural } from "../lib/format";
 import { KindIcon } from "../ui/Value";
 import "../styles/schema.css";
 import { useTableSize } from "../data/live";
@@ -12,7 +12,7 @@ import { CatalogState } from "../shell/Sidebar";
 /** Rows, size (read when shown: PostgreSQL catalogs leave it out) and columns. */
 function TableStat({ table, conn }: { table: Table; conn: string }) {
   const size = useTableSize(conn, table);
-  return <span className="sm-stat mono dim">{[table.estimate != null && `~${count(table.estimate)} rows`, size != null && bytes(size), `${table.columns.length} columns`].filter(Boolean).join(" · ")}</span>;
+  return <span className="sm-stat mono dim">{[table.estimate != null && `~${plural(table.estimate, "row")}`, size != null && bytes(size), plural(table.columns.length, "column")].filter(Boolean).join(" · ")}</span>;
 }
 
 /** One foreign key, seen from the focused table. `in`: a neighbor points at us. `out`: we point at a neighbor. */
@@ -139,7 +139,7 @@ export function SchemaView() {
   if (!table)
     return (
       <div className="sm">
-        <div className="sm-none">{db.loading || db.failed ? <CatalogState db={db} conn={conn.id} /> : "Choose a table in the catalog to see how it connects."}</div>
+        <div className="sm-none">{db.loading || db.failed ? <CatalogState db={db} conn={conn.id} /> : "Choose a table in the sidebar to see its relationships."}</div>
       </div>
     );
 
@@ -160,12 +160,12 @@ export function SchemaView() {
           onClick={() => !self && go({ table: nb.id, ws: "schema" })}
           onMouseLeave={() => setHov(null)}
         >
-          <button className="sm-nb-h" onMouseEnter={() => setHov({ nb: key })} data-tip={self ? "This table" : `Open ${nb.id} in the map`}>
+          <button className="sm-nb-h" onMouseEnter={() => setHov({ nb: key })} data-tip={self ? "This table" : `Show relationships of ${nb.id}`}>
             <span className="sm-nb-n">
               <span className="dim">{nb.schema}.</span>
               {nb.name}
             </span>
-            {self && <span className="sm-self">self</span>}
+            {self && <span className="sm-self">Self</span>}
             {nb.estimate != null && <span className="sm-nb-c mono dim">~{count(nb.estimate)}</span>}
           </button>
           {es.map((e) => (
@@ -231,12 +231,12 @@ export function SchemaView() {
                     <span className="sm-cr-n mono">
                       {c.name}
                       {c.nullable && (
-                        <i className="sm-null" data-tip="nullable">
+                        <i className="sm-null" data-tip="Nullable" role="img" aria-label="Nullable">
                           ?
                         </i>
                       )}
                     </span>
-                    <span className="sm-cr-t mono dim" title={c.type}>
+                    <span className="sm-cr-t mono dim" data-tip={c.type}>
                       {c.type}
                     </span>
                     <span className="sm-cr-m mono">
@@ -299,7 +299,7 @@ export function SchemaView() {
           <div className="label sm-sec">Indexes</div>
           {table.indexes.length ? (
             table.indexes.map((i) => (
-              <div key={i.name} className="sm-dr mono" title={`${i.name} (${i.columns.join(", ")})${i.where ? ` WHERE ${i.where}` : ""}`}>
+              <div key={i.name} className="sm-dr mono" data-tip={`${i.name} (${i.columns.join(", ")})${i.where ? ` WHERE ${i.where}` : ""}`}>
                 <span className="sm-dr-n">{i.name}</span>
                 <span className="sm-dr-d dim2">({i.columns.join(", ")})</span>
                 {i.where && <span className="sm-dr-w dim">WHERE {i.where}</span>}
@@ -317,7 +317,7 @@ export function SchemaView() {
           <div className="label sm-sec">Constraints</div>
           {table.constraints.length ? (
             table.constraints.map((k) => (
-              <div key={k.name} className="sm-dr mono" title={`${k.name}: ${k.def}`}>
+              <div key={k.name} className="sm-dr mono" data-tip={`${k.name}: ${k.def}`}>
                 <span className="sm-ct">{k.type}</span>
                 <span className="sm-dr-n">{k.name}</span>
                 <span className="sm-dr-d dim2">{k.def}</span>

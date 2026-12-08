@@ -426,7 +426,7 @@ impl<DB: sqlx::Database> std::ops::DerefMut for Held<DB> {
 async fn own<DB: sqlx::Database>(pool: &sqlx::Pool<DB>) -> Res<DB::Connection> {
     match tokio::time::timeout(Duration::from_secs(60), <DB::Connection as sqlx::Connection>::connect_with(&pool.connect_options())).await {
         Ok(c) => Ok(c?),
-        Err(_) => Err(DbError::new("timeout", "A connection for the change did not finish signing in within 60 seconds. Nothing was sent.")),
+        Err(_) => Err(DbError::new("timeout", "A connection for the change did not finish signing in within 60 s. Nothing was sent.")),
     }
 }
 
@@ -458,7 +458,7 @@ async fn pg_run(sess: &Session, pool: &PgPool, reg: &Registry, rid: &str, p: &Pl
         stopped(&reason)?;
         let affected = pg_q(&p.update_sql(), &p.update_binds()).execute(&mut *conn).await?.rows_affected();
         if affected != 1 {
-            return Err(DbError::new("db", format!("The update changed {affected} rows instead of one, so it was undone. A trigger may have cancelled it.")));
+            return Err(DbError::new("db", format!("The update changed {affected} rows instead of one, so it was undone. A trigger may have canceled it.")));
         }
         let (_, after) = pg_read(sess, &mut conn, &p.select_sql(&p.after, false), &binds(&p.after)).await?;
         stopped(&reason)?;

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { openMenu } from "../ui/ContextMenu";
+import { menuKey, openMenu } from "../ui/ContextMenu";
 import { ArrowClockwise, BracketsCurly, CaretDown, CaretLeft, CaretRight, ChartBar, ClockCounterClockwise, Code, GitDiff, Graph, IdentificationCard, MagnifyingGlass, Path, PencilSimple, Plugs, Plus, Rows, X } from "@phosphor-icons/react";
 import type { ConnConfig } from "../data/api";
 import { shortId, tableById, titleOf } from "../data/model";
@@ -39,8 +39,8 @@ export function placeOf(l: Loc): Place {
     const what = pathText(l.path, l.doc.col);
     return { kind: l.compare ? "diff" : "json", where: docTable, what, tip: `${l.compare ? "Comparing" : "JSON"} ${what} of a ${docTable} record`, group };
   }
-  if (l.ws === "history") return { kind: "history", where: "Query history", tip: "Query history", group: "history" };
-  if (l.ws === "drift") return { kind: "drift", where: "Schema drift", tip: "Schema drift: comparing two connections", group: "drift" };
+  if (l.ws === "history") return { kind: "history", where: "History", tip: "Query history", group: "history" };
+  if (l.ws === "drift") return { kind: "drift", where: "Schema drift", tip: "Compare the schemas of two connections", group: "drift" };
   if (l.ws === "dashboard") {
     const name = l.query ? (dashboardById(l.query)?.name ?? "Dashboard") : "Dashboards";
     return { kind: "dashboard", where: name, tip: l.query ? `Dashboard ${name}` : "Dashboards of this connection", group: `${base}dashboard:${l.query ?? ""}` };
@@ -113,7 +113,7 @@ function useWidth() {
 
 const STATE_TEXT = {
   open: "Connected",
-  connecting: "Connecting",
+  connecting: "Connecting…",
   lost: "Connection lost",
   error: "Could not connect",
   closed: "Not connected",
@@ -125,7 +125,7 @@ const ENV_TEXT: Record<string, string> = {
 };
 
 /** A tab's right-click menu. */
-function tabMenu(e: { clientX: number; clientY: number }, id: string) {
+function tabMenu(e: Parameters<typeof openMenu>[0], id: string) {
   const st = useLive.getState().sessions[id];
   const cfg = useLive.getState().configs.find((c) => c.id === id);
   const busy = st?.status === "connecting";
@@ -160,6 +160,7 @@ function DbMenu({ c, s }: { c: ConnConfig; s: SessionState }) {
           pop.open(e);
         }}
         data-tip="Switch database"
+        aria-label={`Database ${database}. Switch database`}
       >
         <span className="tab-db-t">{database}</span>
         <CaretDown size={9} weight="bold" />
@@ -208,9 +209,9 @@ function Picker({ at, onClose }: { at: DOMRect; onClose: () => void }) {
                   <EngineMark engine={c.engine} />
                   <span className="grow">{c.name}</span>
                   <EnvBadge env={c.environment} short />
-                  <span className={`cs-st ${state}`}>{state}</span>
+                  <span className={`cs-st ${state}`}>{STATE_TEXT[state]}</span>
                 </button>
-                <button className="cs-act" onClick={then(() => editConnection(c))}>
+                <button className="cs-act" aria-label={`Edit ${c.name}`} onClick={then(() => editConnection(c))}>
                   Edit…
                 </button>
               </div>
@@ -219,7 +220,7 @@ function Picker({ at, onClose }: { at: DOMRect; onClose: () => void }) {
         </div>
         {configs.length > 0 && <hr />}
         <button className="item" onClick={then(() => editConnection(null))}>
-          <span className="grow">New connection…</span>
+          <span className="grow">New Connection…</span>
         </button>
         <button className="item" onClick={then(() => void importConnections())}>
           <span className="grow">Import connections…</span>
@@ -291,8 +292,8 @@ function Tabs() {
               aria-selected={on}
               tabIndex={0}
               className={`tab ${on ? "on" : ""} ${held.includes(` ${t.id} `) ? "tx" : ""}`}
-              data-tip={`${c.name}${database ? ` / ${database}` : ""}\n${ENV_TEXT[c.environment ?? ""] ?? "No environment set"} · ${STATE_TEXT[state]}${held.includes(` ${t.id} `) ? "\nUncommitted changes waiting for Commit or Roll Back" : ""}\n${c.user}@${c.host}:${c.port}`}
-              aria-label={`${c.name}, ${database ?? ""}, ${ENV_TEXT[c.environment ?? ""] ?? ""}, ${STATE_TEXT[state]}`}
+              data-tip={`${c.name}${database ? ` / ${database}` : ""}\n${ENV_TEXT[c.environment ?? ""] ?? "No environment"} · ${STATE_TEXT[state]}${held.includes(` ${t.id} `) ? "\nUncommitted changes waiting for Commit or Roll Back" : ""}\n${c.user}@${c.host}:${c.port}`}
+              aria-label={[c.name, database, ENV_TEXT[c.environment ?? ""], STATE_TEXT[state], held.includes(` ${t.id} `) && "uncommitted changes"].filter(Boolean).join(", ")}
               onClick={() => activate(t.id)}
               onAuxClick={(e) => e.button === 1 && closeTab(t.id)}
               onContextMenu={(e) => {
@@ -300,18 +301,20 @@ function Tabs() {
                 tabMenu(e, t.id);
               }}
               onKeyDown={(e) => {
+                // Keys pressed in the tab's own buttons (database, close) are theirs.
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   activate(t.id);
-                }
+                } else menuKey(e, (under) => tabMenu(under, t.id));
               }}
             >
               <span className="tab-mark">
                 <EngineMark engine={c.engine} />
-                <i className={`tab-dot ${state}`} />
+                <i className={`tab-dot ${state}`} role="img" aria-label={STATE_TEXT[state]} />
               </span>
               <span className="tab-name">{c.name}</span>
-              {held.includes(` ${t.id} `) && <i className="tab-tx" aria-label="uncommitted changes" />}
+              {held.includes(` ${t.id} `) && <i className="tab-tx" role="img" aria-label="Uncommitted changes" />}
               {on && s?.session ? (
                 <DbMenu c={c} s={s} />
               ) : (
@@ -420,10 +423,10 @@ export function Titlebar() {
         )}
       </div>
       <div className="nav">
-        <button className="btn icon" disabled={atStart} onClick={back} data-tip="Back  ⌘[">
+        <button className="btn icon" aria-label="Back" disabled={atStart} onClick={back} data-tip="Back  ⌘[">
           <CaretLeft size={14} weight="bold" />
         </button>
-        <button className="btn icon" disabled={atEnd} onClick={forward} data-tip="Forward  ⌘]">
+        <button className="btn icon" aria-label="Forward" disabled={atEnd} onClick={forward} data-tip="Forward  ⌘]">
           <CaretRight size={14} weight="bold" />
         </button>
       </div>

@@ -214,10 +214,10 @@ pub fn script(engine: &str, sqls: &[String], open: Option<u64>) -> Vec<Option<Re
     // The statements that control the transaction, wherever they are.
     for (i, r) in roles.iter().enumerate() {
         match r {
-            Role::Other(w, t) if w == "ROLLBACK" || w == "ABORT" => refuse(i, format!("This script rolls back with “{t}”. Loupe does not run it, and will not skip it either: that would keep changes the script means to undo. Remove it and choose Roll Back after reviewing the results, or run the script outside Loupe.")),
+            Role::Other(w, t) if w == "ROLLBACK" || w == "ABORT" => refuse(i, format!("This script rolls back with “{t}”. Smart Run does not run it, and will not skip it either: that would keep changes the script means to undo. Remove it and choose Roll Back after reviewing the results, or choose Run Script in the Run menu to run the script as written.")),
             Role::Other(w, t) if w == "SAVEPOINT" || w == "RELEASE" => refuse(i, format!("“{t}”: savepoints are not supported in scripts, which Loupe runs as one transaction that you commit or roll back as a whole.")),
             Role::Other(_, t) => refuse(i, format!("“{t}” is refused: {LIFE}, and a script's own plain BEGIN and COMMIT are the only transaction statements it stands in for.")),
-            Role::BeginWith(t) => refuse(i, format!("“{t}” asks for a kind of transaction Loupe does not begin: it begins a READ WRITE transaction at the server's default isolation level. Use a plain BEGIN, or run the script outside Loupe.")),
+            Role::BeginWith(t) => refuse(i, format!("“{t}” asks for a kind of transaction Smart Run does not begin: it begins a READ WRITE transaction at the server's default isolation level. Use a plain BEGIN, or choose Run Script in the Run menu to run the script as written.")),
             _ => {}
         }
     }
@@ -740,7 +740,7 @@ impl Txs {
         };
         let (conn, pid, isolation) = match tokio::time::timeout(Duration::from_secs(60), setup).await {
             Ok(r) => r?,
-            Err(_) => return Err(DbError::new("timeout", "The transaction could not begin: the server did not answer within 60 seconds.")),
+            Err(_) => return Err(DbError::new("timeout", "The transaction could not begin: the server did not answer within 60 s.")),
         };
         let tx_id = uuid::Uuid::new_v4().to_string();
         let db = (!sess.database.is_empty()).then(|| sess.database.clone());
@@ -768,7 +768,7 @@ impl Txs {
                     let after = if secs.is_multiple_of(60) { format!("{} min", secs / 60) } else { format!("{secs} s") };
                     let conn = guard.take().unwrap();
                     drop(guard);
-                    me.finish(&h, &tx_id, &tx, conn, "idle", format!("Nothing ran in it for {after}")).await;
+                    me.finish(&h, &tx_id, &tx, conn, "idle", format!("No statement ran for {after}")).await;
                     return;
                 }
                 if since_ping.elapsed() >= Duration::from_secs(10) {
@@ -815,7 +815,7 @@ impl Txs {
         .await;
         let r: Res<()> = match r {
             Ok(r) => r.map_err(DbError::from),
-            Err(_) => Err(DbError::new("timeout", "The server did not answer ROLLBACK within 10 seconds.")),
+            Err(_) => Err(DbError::new("timeout", "The server did not answer ROLLBACK within 10 s.")),
         };
         history::log(&tx.sess, "write", "ROLLBACK", None, at, t0.elapsed().as_millis() as u64, r.as_ref().map(|_| (None, None)));
         self.0.lock().unwrap().remove(tx_id);
@@ -941,10 +941,10 @@ impl Txs {
                 let conn = guard.take().unwrap();
                 drop(guard);
                 let what = match e.kind {
-                    "cancelled" => "Cancelled",
-                    "timeout" => "Stopped at the time limit",
+                    "cancelled" => "The statement was canceled",
+                    "timeout" => "The statement reached the time limit",
                     "connection" => "The connection was lost",
-                    "input" => "Refused",
+                    "input" => "The statement was refused",
                     _ => "The statement failed",
                 };
                 let reason = if e.kind == "cancelled" { "cancelled" } else { "error" };
@@ -965,6 +965,7 @@ impl Txs {
         let Some(conn) = guard.take() else { return Err(DbError::input("This transaction has already ended.")) };
         drop(guard);
         let (at, t0) = (history::now_ms(), Instant::now());
+        let unknown = |e: &DbError| format!("Outcome unknown: COMMIT was sent, but its outcome could not be confirmed ({}). The changes may or may not have been committed. Check the data before running anything again.", e.message.trim_end_matches('.'));
         // The connection closes either way: after an answer, gracefully; without one, it is dropped.
         let done = match conn {
             Conn::Pg(mut c) => {
@@ -984,7 +985,7 @@ impl Txs {
         };
         // The history keeps what is known: an unknown outcome is said as such, never as a plain failure.
         let unsure = match &done {
-            db::Committed::Unknown(e) => Some(DbError { kind: db::UNKNOWN, message: format!("Outcome unknown: the changes may or may not have been committed ({}).", e.message.trim_end_matches('.')), ..e.clone() }),
+            db::Committed::Unknown(e) => Some(DbError { kind: db::UNKNOWN, message: unknown(e), ..e.clone() }),
             _ => None,
         };
         let logged = match (&done, &unsure) {
@@ -1002,7 +1003,7 @@ impl Txs {
                 conn_id: tx.conn_id.clone(),
                 outcome: "unknown",
                 reason: "connection",
-                message: format!("Outcome unknown: the commit could not be confirmed ({}). The changes may or may not have been committed: check the data before running anything again.", e.message.trim_end_matches('.')),
+                message: unknown(e),
             },
         };
         let _ = h.emit("tx-ended", ended.clone());
@@ -1018,9 +1019,9 @@ impl Txs {
         let conn = tx.conn.lock().await.take();
         let Some(conn) = conn else { return Ok(None) };
         let message = match reason {
-            "closed" => "Its query tab was closed",
-            "disconnected" => "Its connection was closed",
-            "quit" => "The app quit",
+            "closed" => "The query page was closed",
+            "disconnected" => "The connection was closed",
+            "quit" => "Loupe quit",
             _ => "Roll Back was chosen",
         };
         Ok(Some(self.finish(h, tx_id, &tx, conn, reason, message.into()).await))

@@ -8,6 +8,7 @@ import { openWorkspace, recordOf, resolve, useLoc, useStore } from "../store";
 import { editConnection } from "./Connections";
 import { openDashboard, useDashboards } from "../dash/model";
 import { NEW_TAB_EVENT } from "../data/tabs";
+import { plural } from "../lib/format";
 import { newQueryPage, reopenClosedQuery } from "../views/SqlView";
 
 interface Cmd {
@@ -70,7 +71,7 @@ export function Palette() {
         const r = recordOf(h.conn, db, h.table, h.pk);
         if (r) out.push({ id: `rec:${key}`, group: "Recent records", label: titleOf(r.table, r.row), hint: r.table.name, icon: <ClockCounterClockwise size={14} />, run: () => openPage({ ws: "browse", table: h.table, pk: h.pk }) });
       }
-      for (const t of db.tables) out.push({ id: `t:${t.id}`, group: "Tables", label: t.id, hint: t.kind === "table" ? `${t.columns.length} columns` : t.kind, icon: t.kind === "table" ? <TableIcon size={14} /> : <Eye size={14} />, run: () => openPage({ ws: "browse", table: t.id, pk: null }) });
+      for (const t of db.tables) out.push({ id: `t:${t.id}`, group: "Tables", label: t.id, hint: t.kind === "table" ? plural(t.columns.length, "column") : t.kind, icon: t.kind === "table" ? <TableIcon size={14} /> : <Eye size={14} />, run: () => openPage({ ws: "browse", table: t.id, pk: null }) });
       // Rows already loaded in the current table are findable by name; nothing else is queried from here.
       if (cur?.title)
         for (const r of loadedRows(conn.id, cur.id).slice(0, 500)) {
@@ -81,17 +82,17 @@ export function Palette() {
         { id: "ws:browse", group: "Workspaces", label: "Browse", hint: "⌘1", icon: <Rows size={14} />, run: () => (go(away), openWorkspace("browse")) },
         { id: "ws:sql", group: "Workspaces", label: "Query", hint: "⌘2", icon: <Code size={14} />, run: () => openWorkspace("sql") },
         { id: "ws:schema", group: "Workspaces", label: "Relationships", hint: "⌘3", icon: <Graph size={14} />, run: () => openWorkspace("schema") },
-        { id: "ws:activity", group: "Workspaces", label: "Activity", hint: "⌘7", icon: <Pulse size={14} />, run: () => openWorkspace("activity") },
+        { id: "ws:activity", group: "Workspaces", label: "Sessions", hint: "⌘7", icon: <Pulse size={14} />, run: () => openWorkspace("activity") },
       );
     }
     // Dashboards are local: they are reachable for the tab's connection with or without a session.
     if (useLive.getState().configs.some((c) => c.id === loc.conn)) {
       out.push({ id: "ws:dashboard", group: "Workspaces", label: "Dashboards", hint: "⌘6", icon: <ChartBar size={14} />, run: () => openWorkspace("dashboard") });
-      for (const d of dashboards.filter((d) => d.connection === loc.conn)) out.push({ id: `dash:${d.id}`, group: "Dashboards", label: d.name, hint: `${d.widgets.length} widgets`, icon: <ChartBar size={14} />, run: () => openDashboard(d.id) });
+      for (const d of dashboards.filter((d) => d.connection === loc.conn)) out.push({ id: `dash:${d.id}`, group: "Dashboards", label: d.name, hint: plural(d.widgets.length, "widget"), icon: <ChartBar size={14} />, run: () => openDashboard(d.id) });
     }
     out.push(
-      { id: "ws:history", group: "Workspaces", label: "History", hint: "⌘4", icon: <ClockCounterClockwise size={14} />, run: () => openWorkspace("history") },
-      { id: "ws:drift", group: "Workspaces", label: "Schema drift: compare two connections", hint: "⌘5", icon: <GitDiff size={14} />, run: () => openWorkspace("drift") },
+      { id: "ws:history", group: "Workspaces", label: "History", hint: "⌘Y", icon: <ClockCounterClockwise size={14} />, run: () => openWorkspace("history") },
+      { id: "ws:drift", group: "Workspaces", label: "Schema drift", hint: "⌘5", icon: <GitDiff size={14} />, run: () => openWorkspace("drift") },
       { id: "c:switch", group: "Connections", label: "Switch connection", hint: "⌘K", icon: <Database size={14} />, run: () => queueMicrotask(() => window.dispatchEvent(new Event(NEW_TAB_EVENT))) },
       { id: "c:manager", group: "Connections", label: "Connections: manage, edit, test", hint: "⌘0", icon: <Database size={14} />, run: () => set({ manager: true }) },
       { id: "c:new", group: "Connections", label: "New connection", icon: <Plus size={14} />, run: () => editConnection(null) },
@@ -134,8 +135,8 @@ export function Palette() {
   let lastGroup = "";
   return createPortal(
     <div className="scrim" onMouseDown={close}>
-      <div className="palette" onMouseDown={(e) => e.stopPropagation()}>
-        <input autoFocus placeholder="Tables, records, JSON documents, actions" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} />
+      <div className="palette" role="dialog" aria-modal="true" aria-label="Go to anything" onMouseDown={(e) => e.stopPropagation()}>
+        <input autoFocus aria-label="Go to anything" placeholder="Tables, records, JSON documents, actions" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={onKey} />
         <div className="pal-list" ref={listRef}>
           {results.map((c, i) => {
             const head = !needle && c.group !== lastGroup ? c.group : null;
@@ -160,19 +161,19 @@ export function Palette() {
 }
 
 const SHORTCUTS: [string, [string, string][]][] = [
-  ["Everywhere", [["⌘P", "Go to anything"], ["⌘K", "Switch connection"], ["⌘0", "Connections"], ["⌘1 – ⌘4", "Browse, Query, Relationships, History"], ["⌘5", "Schema drift"], ["⌘6", "Dashboards"], ["⌘7", "Activity: sessions, waits and blocking"], ["⌘Y", "History"], ["⌘T", "New query, in the database in front"], ["⌘⇧T", "Reopen the last closed query"], ["⌘⇧]  ⌘⇧[", "Next and previous connection"], ["⌘⌥→  ⌘⌥←", "Next and previous workspace tab"], ["⌘⌥⇧→  ⌘⌥⇧←", "Move the workspace tab"], ["⌘W", "Close the workspace tab"], ["⌘[  ⌘]", "Back and forward along the trail"], ["⌘,", "Settings"], ["/", "Filter tables"], ["?", "This sheet"]]],
+  ["Everywhere", [["⌘P", "Go to anything"], ["⌘K", "Switch connection"], ["⌘0", "Connections"], ["⌘1 – ⌘3", "Browse, Query, Relationships"], ["⌘5", "Schema drift"], ["⌘6", "Dashboards"], ["⌘7", "Sessions, waits and blocking"], ["⌘Y", "History"], ["⌘T", "New query, in the database in front"], ["⌘⇧T", "Reopen the last closed query"], ["⌘⇧]  ⌘⇧[", "Next and previous connection"], ["⌘⌥→  ⌘⌥←", "Next and previous page"], ["⌘⌥⇧→  ⌘⌥⇧←", "Move the page"], ["⌘W", "Close the page"], ["⌘[  ⌘]", "Back and forward along the trail"], ["⌘,", "Settings"], ["/", "Filter tables"], ["?", "This sheet"]]],
   ["Browse", [["↑ ↓  ← →", "Move between rows and cells"], ["↵  F2", "Edit the selected cell; with only a row selected, open the record"], ["Esc", "Clear the selection, close the inspector"], ["⌘ click", "Mark rows to compare (two)"], ["⌘D", "Compare marked rows"], ["⌘J", "Expand the record's JSON"], ["⌘I", "Toggle the inspector"]]],
   ["JSON view", [["Esc", "Close, or end a search"], ["⌥1 – ⌥4", "Inspect, Tree, Table, Raw"], ["← →", "Previous and next sibling"], ["⌫  or  ⌘↑", "Up one level"], ["⌘F", "Search keys and values"], ["↵  ⇧↵", "Next and previous match"], ["⌘D", "Compare with another document"], ["⌘⇧C", "Copy path as SQL"]]],
-  ["Query", [["⌘↵", "Run the selection, else the statement at the caret"], ["⌘⇧↵", "Run every statement, in order"], ["click a gutter number", "Check a statement for Run Checked"], ["⌥←  ⌥→", "Previous and next result of a batch"], ["⌘E", "Explain its plan (nothing runs)"], ["⌥⇧F", "Format the selection, else everything"], ["⌘.", "Cancel (the rest of a batch too)"]]],
-  ["Query editor", [["⌘⇧K", "Delete line"], ["⌘D  ⌘⇧L", "Select next, or every, occurrence"], ["⌘/", "Toggle line comment"], ["⌘[  ⌘]", "Outdent and indent (they do not go back here)"], ["⌥↑  ⌥↓", "Move the line"], ["⌥⇧↑  ⌥⇧↓", "Copy the line"], ["⌘L", "Select the line"], ["⌘F", "Find"]]],
+  ["Query", [["⌘↵", "Run the selection, else the statement at the caret"], ["⌘⇧↵", "Run every statement, in order"], ["click a gutter number", "Check a statement for Checked Statements"], ["⌥←  ⌥→", "Previous and next result of a batch"], ["⌘E", "Explain its plan (nothing runs)"], ["⌥⇧F", "Format the selection, else everything"], ["⌘.", "Cancel (the rest of a batch too)"]]],
+  ["Query editor", [["⌘⇧K", "Delete line"], ["⌘D  ⌘⇧L", "Select next, or every, occurrence"], ["⌘/", "Toggle line comment"], ["⌘[  ⌘]", "Outdent and indent (not Back and Forward in the editor)"], ["⌥↑  ⌥↓", "Move the line"], ["⌥⇧↑  ⌥⇧↓", "Copy the line"], ["⌘L", "Select the line"], ["⌘F", "Find"]]],
 ];
 
 export function Help() {
   const set = useStore((s) => s.set);
   return createPortal(
     <div className="scrim" onMouseDown={() => set({ help: false })}>
-      <div className="help" onMouseDown={(e) => e.stopPropagation()}>
-        <div className="help-title">Keyboard</div>
+      <div className="help" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="help-title">Keyboard shortcuts</div>
         <div className="help-cols">
           {SHORTCUTS.map(([group, items]) => (
             <section key={group}>

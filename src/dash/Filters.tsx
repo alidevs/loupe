@@ -6,7 +6,7 @@ import type { DashParam, DbError, Engine, Value } from "../data/api";
 import { Popover, usePop } from "../ui/Popover";
 import type { DashVar } from "./model";
 import { CANCELLED, type Runner } from "./run";
-import { bind, PRESETS, rangeDays, rangeLabel, refs, type Values } from "./vars";
+import { andList, bind, idleText, PRESETS, rangeDays, rangeLabel, refs, unknownText, type Idle, type Values } from "./vars";
 import { OptionList, SearchBox, type Option } from "../ui/Options";
 
 /** Labels already seen for dropdown values, so a chosen value reads as its label everywhere. */
@@ -17,6 +17,8 @@ interface Ctx {
   values: Values;
   engine: Engine;
   runner: Runner | null;
+  /** Why nothing runs while `runner` is null: no connection, Production waiting for Run queries, or another database. */
+  idle: Idle | null;
   /** Dropdowns from SQL load only once opened (Production: nothing runs that the user did not ask for). */
   live: boolean;
   labels: Labels;
@@ -232,11 +234,11 @@ function QueryPick({ v, ctx, value, set }: { v: DashVar; ctx: Ctx; value: string
           {(searchable || state.opts.length > 8) && <SearchBox value={q} onChange={setQ} busy={state.busy && state.ran} />}
           <OptionList opts={ready ? state.opts : []} value={value} filter={searchable ? "" : q} any={!v.required} choose={(x) => (set(x), pop.close())}>
             {!ctx.runner ? (
-              <div className="df-msg">Connect to load the choices.</div>
+              <div className="df-msg">{idleText(ctx.idle, "load the choices")}</div>
             ) : blockedBy.length ? (
-              <div className="df-msg">Choose {blockedBy.join(" and ")} first.</div>
+              <div className="df-msg">Set {andList(blockedBy)} first.</div>
             ) : bound.unknown.length ? (
-              <div className="df-msg bad">The query uses :{bound.unknown[0]}, which is not a variable.</div>
+              <div className="df-msg bad">{unknownText(bound.unknown[0])}</div>
             ) : state.error ? (
               <div className="df-msg bad">{state.error.message}</div>
             ) : state.busy && !state.ran ? (
@@ -244,7 +246,7 @@ function QueryPick({ v, ctx, value, set }: { v: DashVar; ctx: Ctx; value: string
                 <CircleNotch size={12} className="spin" /> Loading…
               </div>
             ) : state.truncated ? (
-              <div className="df-msg small">{searchable ? "More match: type to narrow the list." : `The first ${state.opts.length.toLocaleString("en-US")} choices.`}</div>
+              <div className="df-msg small">{searchable ? "More choices match: type to narrow the list." : `The first ${state.opts.length.toLocaleString("en-US")} choices.`}</div>
             ) : undefined}
           </OptionList>
         </Popover>

@@ -186,7 +186,7 @@ export function JsonFocus() {
         setTimeout(() => searchRef.current?.select(), 0);
       } else if (live && mod && e.shiftKey && k === "c") {
         eat();
-        copy(A?.table && ref ? sqlPath(conn.engine, ref.col, path, scalarFocus) : jsonPath(path), "Copied");
+        copy(A?.table && ref ? sqlPath(conn.engine, ref.col, path, scalarFocus) : jsonPath(path), A?.table && ref ? "Copied SQL path" : "Copied path");
       } else if (live && mod && k === "d") {
         eat();
         if (comparing) go({ compare: null });
@@ -260,16 +260,16 @@ export function JsonFocus() {
     useStore.getState().openPage({ ws: "sql" }, { reuse: false });
   };
 
-  const copyItems: [string, string][] = [
-    ["Path", pathText(path, docRef.col)],
-    ["JSONPath", jsonPath(path)],
+  const copyItems: [label: string, value: string, done: string][] = [
+    ["Path", pathText(path, docRef.col), "Copied path"],
+    ["JSONPath", jsonPath(path), "Copied JSONPath"],
     ...(t
       ? ([
-          [conn.engine === "postgres" ? "PostgreSQL" : "MySQL", sqlPath(conn.engine, docRef.col, path, false)],
-          [conn.engine === "postgres" ? "PostgreSQL, as text" : "MySQL, unquoted", sqlPath(conn.engine, docRef.col, path, true)],
-        ] as [string, string][])
+          [`SQL Path (${conn.engine === "postgres" ? "PostgreSQL" : "MySQL"})`, sqlPath(conn.engine, docRef.col, path, false), "Copied SQL path"],
+          ["SQL Path as Text", sqlPath(conn.engine, docRef.col, path, true), "Copied SQL path as text"],
+        ] as [string, string, string][])
       : []),
-    ["Value", JSON.stringify(focus)],
+    ["Value", JSON.stringify(focus), "Copied value"],
   ];
 
   return (
@@ -277,7 +277,7 @@ export function JsonFocus() {
       <div className={`jf lab ${comparing ? "comparing" : ""}`} ref={root} tabIndex={-1}>
         {/* Source line: where this document lives */}
         <header className="lab-head">
-          <button className="btn icon" onClick={closeJson} data-tip="Close  Esc">
+          <button className="btn icon" onClick={closeJson} data-tip="Close  Esc" aria-label="Close JSON view">
             <ArrowLeft size={14} />
           </button>
           <div className="src">
@@ -367,7 +367,7 @@ export function JsonFocus() {
             <span className="side-tag a">A</span>
             <span className="mono">{A.title}</span>
             <span className="dim mono">.{docRef.col}</span>
-            <button className="btn icon" data-tip="Swap A and B" onClick={() => go({ doc: loc.compare!, compare: docRef }, "replace")}>
+            <button className="btn icon" data-tip="Swap A and B" aria-label="Swap A and B" onClick={() => go({ doc: loc.compare!, compare: docRef }, "replace")}>
               <ArrowsDownUp size={13} style={{ transform: "rotate(90deg)" }} />
             </button>
             <span className="side-tag b">B</span>
@@ -396,12 +396,12 @@ export function JsonFocus() {
             {!scalarFocus && <span className="dim mono pb-size">{Array.isArray(focus) ? `${focus.length} items` : `${size(focus)} keys`}</span>}
             <span style={{ flex: 1 }} />
             <button className="btn" onClick={copyPop.open}>
-              <Copy size={12} /> Copy path
+              <Copy size={12} /> Copy…
             </button>
             {copyPop.at && (
               <Popover at={copyPop.at} onClose={copyPop.close} align="end" width={420}>
-                {copyItems.map(([k, v]) => (
-                  <button key={k} className="item" onClick={() => (copy(v, `Copied ${k}`), copyPop.close())}>
+                {copyItems.map(([k, v, done]) => (
+                  <button key={k} className="item" onClick={() => (copy(v, done), copyPop.close())}>
                     <span style={{ width: 120 }} className="dim">
                       {k}
                     </span>

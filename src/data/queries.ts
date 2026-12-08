@@ -65,14 +65,14 @@ export async function hydrate() {
     loaded = await api.queriesLoad();
   } catch (e) {
     unreadable = true;
-    say(`Your saved queries could not be read (${isDbError(e) ? e.message : String(e)}). Nothing is saved over them in this session.`);
+    say(`Your saved queries could not be read (${isDbError(e) ? e.message : String(e)}). Queries are not saved in this session, so what is on disk stays as it is.`);
     return;
   }
   for (const e of loaded.entries) if (valid(e.saved)) adopt(e.key, e.saved);
   // An entry on disk is the only one of its key from now on, even emptied (all its pages closed): the localStorage copy
   // an earlier version left is never read again.
   const onDisk = new Set(loaded.entries.map((e) => e.key));
-  if (loaded.unreadable.length) say(`A saved queries file could not be read. It was kept aside: ${loaded.unreadable.join(", ")}`);
+  if (loaded.unreadable.length) say(`A saved queries file could not be read, so its queries are missing. Loupe kept it aside: ${loaded.unreadable.join(", ")}`);
 
   const local = (k: string) => {
     try {

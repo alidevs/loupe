@@ -12,6 +12,7 @@
 import type { Database, ForeignKey, Table } from "../data/model";
 import { referencing, tableById } from "../data/model";
 import type { DbError } from "../data/api";
+import { dayDate, plural } from "../lib/format";
 
 /* Limits --------------------------------------------------------------------------------------- */
 /** Steps taken without asking: the record's own rows, its children and parents, and their children. */
@@ -201,7 +202,7 @@ export const CATEGORY_LABEL: Record<Category, string> = {
   decision: "Decisions",
   payment: "Payments",
   progress: "Progress",
-  removed: "Removed",
+  removed: "Removed or ended",
   activity: "Activity",
   scheduled: "Planned",
   other: "Other times",
@@ -716,17 +717,17 @@ const gapOf = (s: Step): string | null => {
     case "denied":
       return `${where}: this account may not read ${s.table.name}`;
     case "failed":
-      return `${where}: the step failed`;
+      return `${where}: failed (the error is listed under Paths read)`;
     case "timeout":
-      return `${where}: the step ran out of time`;
+      return `${where}: timed out (Try again is listed under Paths read)`;
     case "cancelled":
-      return `${where}: not read (cancelled)`;
+      return `${where}: not read (canceled)`;
     case "budget":
-      return `${where}: not read (the timeline's query budget was used up)`;
+      return `${where}: not read (the statement limit was reached)`;
     case "unavailable":
       return s.reason ?? `${where}: not visible`;
     default:
-      return s.dropped ? `${where}: ${s.dropped} source records were left out` : null;
+      return s.dropped ? `${where}: ${plural(s.dropped, "source record")} skipped` : null;
   }
 };
 
@@ -750,11 +751,14 @@ export function coverage(steps: Step[], running: boolean, unplaced: number): Cov
 }
 
 /* Journey summary ------------------------------------------------------------------------------ */
-const MONTH = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-/** "October 12, 2025" from a grouping day. */
-export function longDay(day: string, withYear = true) {
+/** A grouping day ("2025-10-12") as the Mac's region writes it: "October 12, 2025", with the weekday when asked. A day is
+ *  a calendar date, not an instant: it is formatted in UTC so that no zone moves it. */
+export function longDay(day: string, withYear = true, withWeekday = false) {
   const [y, m, d] = day.split("-").map(Number);
-  return `${MONTH[m - 1]} ${d}${withYear ? `, ${y}` : ""}`;
+  const o: Intl.DateTimeFormatOptions = { month: "long", day: "numeric", timeZone: "UTC" };
+  if (withWeekday) o.weekday = "long";
+  if (withYear) o.year = "numeric";
+  return dayDate(utc(y, m, d), o);
 }
 function dayGap(a: string, b: string) {
   const t = (s: string) => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
@@ -832,7 +836,7 @@ export function summarize(root: TNode, events: TEvent[], report: CoverageReport,
   const unsure = [...new Set(own.filter((e) => e.uncertain).map((e) => `${e.node.table.name}.${e.column}`))];
   if (unsure.length)
     out.push(`${unsure.slice(0, 3).join(", ")}${unsure.length > 3 ? ` and ${unsure.length - 3} more` : ""} ${unsure.length === 1 ? "carries" : "carry"} no time zone (a date, or a time stored without one), so ${unsure.length === 1 ? "its" : "their"} order against the other events is not certain.`);
-  if (report.state === "partial") out.push("Coverage is partial: some related rows could not be read, so the journey may be missing events.");
+  if (report.state === "partial") out.push("Coverage is partial: some related rows could not be read, so the timeline may be missing events.");
   return out;
 }
 

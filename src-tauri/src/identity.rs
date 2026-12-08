@@ -82,9 +82,9 @@ fn is_final(status: &str) -> bool {
 
 fn read_journal(path: &Path) -> Result<Option<Journal>, String> {
     match std::fs::read_to_string(path) {
-        Ok(s) => serde_json::from_str(&s).map(Some).map_err(|e| format!("{} is unreadable: {e}", path.display())),
+        Ok(s) => serde_json::from_str(&s).map(Some).map_err(|e| format!("Could not read {}: {e}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("Cannot read {}: {e}", path.display())),
+        Err(e) => Err(format!("Could not read {}: {e}", path.display())),
     }
 }
 
@@ -107,7 +107,7 @@ fn write_journal(dir: &Path, j: &Journal) -> Result<(), String> {
     })()
     .map_err(|e: std::io::Error| {
         let _ = std::fs::remove_file(&tmp);
-        format!("Cannot save {}: {e}", dir.join(JOURNAL).display())
+        format!("Could not save {}: {e}", dir.join(JOURNAL).display())
     })
 }
 
@@ -136,12 +136,12 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<()> {
 fn copy_into_place(src: &Path, dst: &Path, prepare_staging: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
     let staging = PathBuf::from(format!("{}.migrating", dst.display()));
     if staging.exists() {
-        std::fs::remove_dir_all(&staging).map_err(|e| format!("Cannot remove {}: {e}", staging.display()))?;
+        std::fs::remove_dir_all(&staging).map_err(|e| format!("Could not remove {}: {e}", staging.display()))?;
     }
-    copy_tree(src, &staging).map_err(|e| format!("Cannot copy {} to {}: {e}", src.display(), staging.display()))?;
+    copy_tree(src, &staging).map_err(|e| format!("Could not copy {} to {}: {e}", src.display(), staging.display()))?;
     prepare_staging(&staging)?;
     abort_point("copied");
-    std::fs::rename(&staging, dst).map_err(|e| format!("Cannot move {} into place: {e}", staging.display()))?;
+    std::fs::rename(&staging, dst).map_err(|e| format!("Could not move {} into place: {e}", staging.display()))?;
     if let Some(parent) = dst.parent() {
         let _ = sync_dir(parent);
     }
@@ -194,7 +194,7 @@ pub fn prepare(p: &Paths, version: &str, now: i64, legacy_running: &dyn Fn() -> 
             j
         }
         Ok(None) => {
-            std::fs::create_dir_all(&data).map_err(|e| format!("Cannot create {}: {e}", data.display()))?;
+            std::fs::create_dir_all(&data).map_err(|e| format!("Could not create {}: {e}", data.display()))?;
             let j = fresh("fresh", "absent", true, true);
             write_journal(&data, &j)?;
             j
@@ -306,7 +306,7 @@ pub fn migrate() {
     let Some(home) = std::env::var_os("HOME") else { return };
     let p = Paths::of_home(Path::new(&home));
     let _ = PATHS.set(p.clone());
-    let Some(lock) = Lock::take(&p) else { return fail(&format!("Cannot lock {}.", p.support.display())) };
+    let Some(lock) = Lock::take(&p) else { return fail(&format!("Could not lock {}.", p.support.display())) };
     loop {
         match prepare(&p, env!("CARGO_PKG_VERSION"), crate::history::now_ms(), &|| !legacy_pids().is_empty()) {
             Ok(Outcome::Ready(mut j)) => {
@@ -513,7 +513,9 @@ fn quit_legacy() -> bool {
 
 fn fail(e: &str) {
     eprintln!("Loupe: {e}");
-    alert("Loupe couldn't finish updating", &format!("{e}\n\nYour connections, history and settings are unchanged in ~/Library/Application Support/{LEGACY}."), "Quit", None);
+    // The earlier Loupe's data is only ever read, so it is unchanged. A fresh install has no earlier folder to point at.
+    let kept = if legacy_dir().is_some() { format!(" Your connections, history and settings are unchanged in ~/Library/Application Support/{LEGACY}.") } else { String::new() };
+    alert("Loupe could not finish updating", &format!("{e}\n\nOpen Loupe again to retry.{kept}"), "Quit", None);
     std::process::exit(1);
 }
 

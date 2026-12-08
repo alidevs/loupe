@@ -114,7 +114,7 @@ interface Request {
 }
 
 function open(r: Request) {
-  if (Date.now() > r.expires) throw new Error("This request came too late; the agent was told Loupe did not answer.");
+  if (Date.now() > r.expires) throw new Error("The agent stopped waiting before Loupe handled this request, so it was dropped.");
   const cfg = useLive.getState().configs.find((c) => c.id === r.connection);
   if (!cfg) throw new Error("That connection is no longer saved in Loupe.");
   prune();
@@ -125,7 +125,7 @@ function open(r: Request) {
   // The same SQL again, still untouched: not added twice, and what the user is looking at stays in front.
   const same = mine.find((h) => h.db === db && h.sql === r.sql);
   if (same) return answer(same, "existing");
-  if (mine.length >= MAX_WAITING) throw new Error(`${cfg.name} already holds ${MAX_WAITING} scripts from agents that nobody has edited. Ask the user to run or close one first.`);
+  if (mine.length >= MAX_WAITING) throw new Error(`${cfg.name} already holds ${MAX_WAITING} scripts from agents that nobody has edited. Ask the user to discard or close one first.`);
   const h: Handoff = { conn: cfg.id, db, sql: r.sql, title: r.title || `From ${r.client}`, client: r.client, at: Date.now(), page: null };
   useHandoffs.setState((x) => ({ list: [...x.list, h] }));
   // Said, never shown: the tab, page and editor in front stay as they are; HandoffBar lists it until the user opens it.

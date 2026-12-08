@@ -285,8 +285,8 @@ function addConstraint(c: C, x: ConstraintSnap, fresh = false): Draft[] {
   const validate = (kind: StmtKind, sql: string, note: string): Draft[] => {
     if (fresh || !pg) return [stmt(fresh ? "safe" : kind, `${sql};`, fresh ? "The table is new and empty, so nothing has to be checked." : note)];
     return [
-      stmt("data", `${sql} NOT VALID;`, "`NOT VALID` adds the rule for new and changed rows without checking the rows already stored, so it is quick and takes only a short lock."),
-      ...(x.validated ? [stmt("data", `ALTER TABLE ${c.tq} VALIDATE CONSTRAINT ${id(x.name)};`, "Checks the existing rows; fails if any breaks the rule. It does not block normal reads and writes while it runs.")] : []),
+      stmt("data", `${sql} NOT VALID;`, "`NOT VALID` adds the constraint for new and changed rows without checking the rows already stored, so it is quick and takes only a short lock."),
+      ...(x.validated ? [stmt("data", `ALTER TABLE ${c.tq} VALIDATE CONSTRAINT ${id(x.name)};`, "Checks the existing rows; fails if any breaks the constraint. It does not block normal reads and writes while it runs.")] : []),
     ];
   };
   if (x.kind === "primary key") return [stmt("data", `${add(pg ? `${named} PRIMARY KEY (${cols})` : `PRIMARY KEY (${cols})`)};`, "Fails if any row has NULL or a duplicate in these columns, and builds an index over the whole table.")];
@@ -306,7 +306,7 @@ function constraint(c: C) {
   const t = it.target as ConstraintSnap | null;
   const tName = it.targetName ?? it.name;
   const dropOf = (x: ConstraintSnap, name: string): Draft => {
-    const lost = { "primary key": "the key and the index behind it; foreign keys that reference it stop the statement", unique: "the uniqueness rule and its index: duplicates can appear", "foreign key": "the protection against rows with no parent: orphans can appear", check: "the rule: rows that break it can be written", exclusion: "the rule: overlapping rows can be written" }[x.kind];
+    const lost = { "primary key": "the key and the index behind it; foreign keys that reference it stop the statement", unique: "the unique constraint and its index: duplicates can appear", "foreign key": "the protection against rows with no parent: orphans can appear", check: "the constraint: rows that break it can be written", exclusion: "the constraint: overlapping rows can be written" }[x.kind];
     const sql = pg ? `ALTER TABLE ${c.tq} DROP CONSTRAINT ${c.id(name)};` : `ALTER TABLE ${c.tq} ${{ "primary key": "DROP PRIMARY KEY", "foreign key": `DROP FOREIGN KEY ${c.id(name)}`, check: `DROP CHECK ${c.id(name)}`, unique: `DROP INDEX ${c.id(name)}`, exclusion: `DROP CONSTRAINT ${c.id(name)}` }[x.kind]};`;
     return stmt("destructive", sql, `Removes ${lost}.`);
   };
@@ -319,7 +319,7 @@ function constraint(c: C) {
   const only = (...ps: string[]) => [...ch].every((p) => ps.includes(p));
   if (s.kind === "primary key" && ch.size) return c.manual(`The primary key of ${code(it.table ?? it.name)} differs between ${S} and ${T}. No SQL is written for it: foreign keys, replication and every upsert that names the key depend on it.`);
   if (pg && ch.has("Validated") && only("Validated")) {
-    if (s.validated) return emit(stmt("data", `ALTER TABLE ${c.tq} VALIDATE CONSTRAINT ${c.id(tName)};`, "Checks the existing rows; fails if any breaks the rule."));
+    if (s.validated) return emit(stmt("data", `ALTER TABLE ${c.tq} VALIDATE CONSTRAINT ${c.id(tName)};`, "Checks the existing rows; fails if any breaks the constraint."));
     return c.manual(`${code(s.name)} is NOT VALID in ${S} but validated in ${T}. A validated constraint cannot be turned back into a NOT VALID one except by dropping and adding it again; no SQL is written for it.`);
   }
   if (!pg && s.kind === "check" && ch.has("Enforced") && only("Enforced")) return emit(stmt("data", `ALTER TABLE ${c.tq} ALTER CHECK ${c.id(tName)} ${s.enforced ? "ENFORCED" : "NOT ENFORCED"};`, "Enforcing checks the existing rows; it fails if any breaks the condition."));

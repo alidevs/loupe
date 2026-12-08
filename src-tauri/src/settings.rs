@@ -45,7 +45,7 @@ impl ConnConfig {
             return Err(DbError::input("Host, port and user are required."));
         }
         if !["disable", "prefer", "require", "verify-ca", "verify-full"].contains(&self.ssl.as_str()) {
-            return Err(DbError::input(format!("Unknown SSL mode {}", self.ssl)));
+            return Err(DbError::input(format!("Unknown TLS mode {}.", self.ssl)));
         }
         if !self.environment.as_deref().is_none_or(|e| ENVIRONMENTS.contains(&e)) {
             return Err(DbError::input("Environment must be production, staging or local."));
@@ -66,9 +66,9 @@ pub fn is_loopback(host: &str) -> bool {
 
 fn read(dir: &Path) -> Res<Vec<ConnConfig>> {
     match std::fs::read_to_string(file(dir)) {
-        Ok(s) => serde_json::from_str(&s).map_err(|e| DbError::input(format!("connections.json is unreadable: {e}"))),
+        Ok(s) => serde_json::from_str(&s).map_err(|e| DbError::input(format!("Could not read connections.json: {e}"))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(DbError::input(format!("Cannot read connections.json: {e}"))),
+        Err(e) => Err(DbError::input(format!("Could not read connections.json: {e}"))),
     }
 }
 
@@ -112,12 +112,12 @@ pub fn store(dir: &Path, all: &[ConnConfig]) -> Res<()> {
 
 /// Write a new file and rename it into place, so a crash never leaves half a connections.json.
 fn write(dir: &Path, all: &[ConnConfig]) -> Res<()> {
-    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Cannot create {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Could not create {}: {e}", dir.display())))?;
     let tmp = dir.join(format!("connections.{}.tmp", uuid::Uuid::new_v4().simple()));
     let json = serde_json::to_string_pretty(all).expect("settings serialize");
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file(dir))).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        DbError::input(format!("Cannot save connections.json: {e}"))
+        DbError::input(format!("Could not save connections.json: {e}"))
     })
 }
 
@@ -158,7 +158,7 @@ pub fn delete_password(id: &str) -> Res<()> {
     crate::identity::settle(id);
     match entry(id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(DbError::new("keychain", format!("Could not remove the password from the Keychain: {e}"))),
+        Err(e) => Err(DbError { detail: Some(e.to_string()), ..DbError::new("keychain", format!("Could not remove the password from the Keychain: {e}")) }),
     }
 }
 
@@ -196,7 +196,7 @@ mod sandboxed {
                 Ok(())
             }
             Err(e) if e.code() == NOT_FOUND => Ok(()),
-            Err(e) => Err(DbError::new("keychain", format!("Could not remove the password from the development keychain: {e}"))),
+            Err(e) => Err(DbError { detail: Some(e.to_string()), ..DbError::new("keychain", format!("Could not remove the password from the development keychain: {e}")) }),
         }
     }
 }

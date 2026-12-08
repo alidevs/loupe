@@ -37,7 +37,7 @@ const WS: { id: Workspace; label: string; icon: typeof Rows; key: string }[] = [
   { id: "browse", label: "Browse", icon: Rows, key: "⌘1" },
   { id: "sql", label: "Query", icon: Code, key: "⌘2" },
   { id: "schema", label: "Relationships", icon: Graph, key: "⌘3" },
-  { id: "activity", label: "Activity", icon: Pulse, key: "⌘7" },
+  { id: "activity", label: "Sessions", icon: Pulse, key: "⌘7" },
   { id: "drift", label: "Schema drift", icon: GitDiff, key: "⌘5" },
   { id: "dashboard", label: "Dashboards", icon: ChartBar, key: "⌘6" },
   { id: "history", label: "History", icon: ClockCounterClockwise, key: "⌘Y" },
@@ -88,13 +88,13 @@ function Rail({ welcome }: { welcome: boolean }) {
 // The keys a workspace offers when nothing in it has asked for others (a grid with a selection shows its own: see Grid).
 const HINTS: Record<Workspace, [string, string][]> = {
   browse: [["↑↓", "select a row"], ["←→", "select a cell"]],
-  sql: [["⌘↵", "run"], ["esc", "editor ⇄ results"]],
+  sql: [["⌘↵", "run"], ["Esc", "editor ⇄ results"]],
   schema: [["click table", "recenter"]],
   drift: [],
   history: [],
   timeline: [["↑↓", "move"], ["↵", "open record"], ["⌘F", "search"]],
   dashboard: [],
-  activity: [["↑↓", "select a session"], ["esc", "clear"]],
+  activity: [["↑↓", "select a session"], ["Esc", "clear"]],
 };
 
 /** Three parts, left to right: the connection, what the page in front shows (its view fills it), the keys that work now. */
@@ -133,26 +133,31 @@ function Session() {
         <span className="st-name">{conn.name}</span>
         <span className="st-db">{db.name}</span>
         <span className="st-ver">{conn.version}</span>
-        {lost && <span className="st-lost">connection lost</span>}
+        {lost && <span className="st-lost">Connection lost</span>}
       </span>
       {open > 0 && (
         <span className="st-ro write" data-tip="Changes wait for Commit or Roll Back (the bar above the workspace)">
-          {open === 1 ? "transaction open" : `${open} transactions open`}
+          {open === 1 ? "Transaction open" : `${open} transactions open`}
         </span>
       )}
     </>
   );
 }
 
+/** A message as a sentence: the server's own words, with the full stop they may lack. */
+const sentence = (t: string) => (/[.!?…]$/.test(t) ? t : `${t}.`);
+
 /** Above the workspace: a lost connection never looks open, and says how to get it back. */
 function Banner({ id }: { id: string }) {
   const s = useLive((x) => x.sessions[id]);
+  // The server's own words: Loupe had reached the server, so no guessed headline ("Could not reach …") is put before them.
+  const why = s?.status === "lost" && s.error?.message ? sentence(s.error.message.trim()) : null;
   if (s?.status === "lost")
     return (
       <div className="banner bad" role="alert">
         <WarningCircle size={14} weight="fill" />
         <span className="banner-text">
-          <b>Connection lost.</b> {s.error?.message} What is on screen was loaded before.
+          <b>Connection lost.</b> {why && `${why} `}What is on screen was loaded before.
         </span>
         <button className="btn outline" onClick={() => void connectTab(id)}>
           Reconnect
@@ -164,7 +169,7 @@ function Banner({ id }: { id: string }) {
       <div className="banner warn" role="status">
         <WarningCircle size={14} weight="fill" />
         <span className="banner-text">
-          <b>Not responding.</b> {s.unresponsive.message} Queries may wait or time out.
+          <b>Not responding.</b> {sentence(s.unresponsive.message)} Queries may wait or time out.
         </span>
         <button className="btn outline" onClick={() => void connectTab(id)}>
           Reconnect
@@ -183,7 +188,7 @@ function Banner({ id }: { id: string }) {
 function Toast() {
   const toast = useStore((s) => s.toast);
   return toast ? (
-    <div className="toast" key={toast.id}>
+    <div className="toast" key={toast.id} role="status">
       {toast.text}
     </div>
   ) : null;

@@ -94,9 +94,9 @@ export function ValueFilter({ t, column, at, onClose }: { t: Table; column: stri
               onMouseMove={() => i !== hot && setHot(i)}
               onClick={(e) => pick(r.v, e.altKey)}
             >
-              <span className="vf-mark">{state === "kept" ? <Check size={12} weight="bold" /> : state === "excluded" ? <Prohibit size={12} weight="bold" /> : null}</span>
+              <span className="vf-mark" role={state ? "img" : undefined} aria-label={state === "kept" ? "Kept" : state === "excluded" ? "Excluded" : undefined}>{state === "kept" ? <Check size={12} weight="bold" /> : state === "excluded" ? <Prohibit size={12} weight="bold" /> : null}</span>
               <span className="grow" dir="auto">
-                {r.v === null ? <span className="dim">NULL</span> : r.v === "" ? <span className="dim">(empty)</span> : r.v}
+                {r.v === null ? <span className="dim">NULL</span> : r.v === "" ? <span className="dim">(empty string)</span> : r.v}
               </span>
               <span className="vf-n mono">{r.n == null ? "" : grouped(r.n)}</span>
             </button>

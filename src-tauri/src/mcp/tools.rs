@@ -41,7 +41,7 @@ Every change names the revision it is based on; a change from an older revision 
 /// it comes on top of the call's own time limit, and the whole call must answer before the client gives up on it.
 const SLOT_WAIT: Duration = Duration::from_secs(5);
 /// A call from a session that may no longer act (Mcp::current).
-const REVOKED: &str = "Permission denied: this Loupe client was revoked, AI Access was turned off, or its session ended. Set the client up again in Loupe → Settings → AI Access.";
+const REVOKED: &str = "Permission denied: this agent's Loupe session is no longer valid. The agent was revoked, Loupe MCP was turned off, or the user ended the session. Ask the user to check Loupe → Settings → AI Access; if the session only ended, reconnect the MCP server.";
 /// The most tables one describe_table call takes.
 const MAX_DESCRIBE: usize = 50;
 
@@ -105,7 +105,7 @@ fn defs() -> Vec<Tool> {
         .annotate(ro.clone()),
         Tool::new(
             "execute_query",
-            "Run one SQL statement. Read-only connections run reads only, inside a read-only transaction. Read & write connections also commit INSERT, UPDATE, DELETE and (outside Production) schema changes, one statement per call, rolled back on failure. \
+            "Run one SQL statement. Read-only connections run reads only, inside a read-only transaction. Read & write connections also commit INSERT, UPDATE, DELETE and (outside Production) schema changes, one statement per call. A change that fails is rolled back. When the server's answer is lost, the outcome is reported as unknown: check the data before running anything again. MySQL commits schema changes by itself, so a stopped or unanswered one may already be applied. \
 Values: write :name in the SQL and pass params, either {name: value} (a string binds as text, a number as a number, true/false as bool) or [{name, type, value}] with type one of text, number, bool, date, timestamp; a value in the map may also be {type, value}. Send exact decimals as strings with type number. Returns columns with types, rows, rows affected, duration, and whether the result was cut. \
 output: {format: \"csv\" | \"jsonl\"} streams a read's whole result into a new file in Loupe's exports folder instead of returning rows (Loupe names the file; no path is accepted): returns its path, rows, bytes, columns with types and the first rows. \
 CSV: header row, NULL as an empty field, empty text as \"\", text starting with = + - @ prefixed with ' so spreadsheets never run it. JSON Lines: one object per row, numbers, booleans and NULL kept as JSON types, exact decimals as numbers with every digit. \
@@ -512,7 +512,7 @@ impl Agent {
     pub(super) fn connection(&self, id: &str) -> Result<(ConnConfig, Permission), Fail> {
         let p = self.m.policy();
         if !p.enabled {
-            return Err(Fail::new("blocked", "AI Access is off in Loupe."));
+            return Err(Fail::new("blocked", "Loupe MCP is off. The user can turn it on in Loupe → Settings → AI Access."));
         }
         let missing = || Fail::new("blocked", format!("No connection {id} is available to agents. list_connections shows the ones that are."));
         let visible: Vec<ConnConfig> = settings::load(&self.m.dir()).map_err(Fail::from)?.into_iter().filter(|c| p.permission(&c.id) != Permission::Off).collect();
@@ -547,7 +547,7 @@ impl Agent {
                     return Ok(Slot { m: self.m.clone(), client: self.client_id.clone() });
                 }
                 if tokio::time::Instant::now() >= until {
-                    return Err(Fail::new("blocked", format!("Busy: {} agent statements are still running ({} for this client) after waiting {} s. Wait for one to finish and try again.", s.0, mine, SLOT_WAIT.as_secs())).on(cfg));
+                    return Err(Fail::new("blocked", format!("Busy: {} agent statements are still running ({} for this agent) after waiting {} s. Wait for one to finish and try again.", s.0, mine, SLOT_WAIT.as_secs())).on(cfg));
                 }
             }
             let _ = tokio::time::timeout_at(until, freed).await;
@@ -570,7 +570,7 @@ impl Agent {
     /// that takes longer goes on by itself, for the next call. A database is matched exactly, or ignoring case when
     /// that names only one.
     pub(super) async fn session(&self, cfg: &ConnConfig, database: Option<&str>) -> Result<Arc<Session>, Fail> {
-        let h = self.m.handle.get().ok_or_else(|| Fail::new("error", "Loupe is starting."))?;
+        let h = self.m.handle.get().ok_or_else(|| Fail::new("error", "Loupe is still starting. Try again in a few seconds."))?;
         let pw = h.state::<crate::App>().password(&cfg.id, None).map_err(|e| Fail::from(e).on(cfg))?;
         let limit = Duration::from_secs(self.m.policy().limits.for_env(cfg.environment.as_deref()).timeout_s as u64);
         let open = async {
@@ -611,7 +611,7 @@ impl Agent {
         let now = p.permission(&cfg.id);
         let refused = match self.current() {
             Err(f) => Some(f),
-            Ok(()) if !p.enabled || now == Permission::Off || (write && now != Permission::Write) => Some(Fail::new("blocked", format!("Permission denied: AI access to {} changed before the statement ran, so it was not started.", cfg.name))),
+            Ok(()) if !p.enabled || now == Permission::Off || (write && now != Permission::Write) => Some(Fail::new("blocked", format!("Permission denied: agent access to {} changed before the statement ran, so it was not started.", cfg.name))),
             Ok(()) => None,
         };
         if let Some(f) = refused {
@@ -642,13 +642,19 @@ impl Agent {
             // Stopped because the user narrowed the permission or revoked the client meanwhile: say so, not just "cancelled".
             let p = self.m.policy();
             let now = p.permission(&cfg.id);
-            let undone = if write { " and rolled back" } else { "" };
+            // A MySQL schema change commits by itself: one that was stopped may have been applied, so it is never said to be rolled back.
+            let commits = write && cfg.engine == "mysql" && sql.is_some_and(|s| guard::classify("mysql", s).is_ok_and(|v| v.class == guard::Class::Schema));
+            let undone = match (write, commits) {
+                (_, true) => ". MySQL commits schema changes by itself, so it may have been applied. Check the schema before running anything again",
+                (true, false) => " and rolled back",
+                _ => "",
+            };
             if f.status == "cancelled" && !self.m.current(&self.session_id, &self.client_id) {
                 f.status = "blocked";
-                f.message = format!("Permission denied: this Loupe client was revoked or its session ended while the statement ran, so it was stopped{undone}.");
+                f.message = format!("Permission denied: this agent was revoked, Loupe MCP was turned off or its session ended while the statement ran, so it was stopped{undone}.");
             } else if f.status == "cancelled" && (!p.enabled || now == Permission::Off || (write && now != Permission::Write)) {
                 f.status = "blocked";
-                f.message = format!("Permission denied: AI access to {} changed while the statement ran, so it was stopped{undone}.", cfg.name);
+                f.message = format!("Permission denied: agent access to {} changed while the statement ran, so it was stopped{undone}.", cfg.name);
             }
             with_sql(f)
         })
@@ -660,7 +666,7 @@ impl Agent {
         if tool == "list_connections" {
             let p = self.m.policy();
             if !p.enabled {
-                return Err(Fail::new("blocked", "AI Access is off in Loupe."));
+                return Err(Fail::new("blocked", "Loupe MCP is off. The user can turn it on in Loupe → Settings → AI Access."));
             }
             let list: Vec<Value> = settings::load(&self.m.dir())
                 .map_err(Fail::from)?
@@ -840,7 +846,7 @@ impl Agent {
                 let r = if v.class == guard::Class::Read {
                     self.tracked(&cfg, tool, &v.op, Some(sql), false, ct, exec::read(&s, &self.m.reg, sql, &params, cap, &rid, timeout_ms), &rid).await
                 } else {
-                    let h = self.m.handle.get().ok_or_else(|| Fail::new("error", "Loupe is starting."))?;
+                    let h = self.m.handle.get().ok_or_else(|| Fail::new("error", "Loupe is still starting. Try again in a few seconds."))?;
                     let pw = h.state::<crate::App>().password(&cfg.id, None).map_err(|e| Fail::from(e).on(&cfg))?;
                     let (agent, id, class) = (self.clone(), cfg.id.clone(), v.class);
                     // Asked again right before COMMIT: the client, the permission or the saved connection may have changed meanwhile.
@@ -963,11 +969,12 @@ impl Agent {
         if !p.exports_on(cfg) {
             let why = match (p.exports, p.production_exports) {
                 (false, _) => "exporting results to files is off".into(),
-                (true, true) => format!("{} is a Production MySQL connection: Loupe exports no Production MySQL results until it has verified that a MySQL server ends an export by itself when Loupe goes away mid-way", cfg.name),
+                (true, true) => format!("exports from Production MySQL connections are not supported ({})", cfg.name),
                 (true, false) => format!("{} is a Production connection, and exporting Production results is off", cfg.name),
             };
-            let ask = if p.exports && p.production_exports { "" } else { " Its owner can allow it in Loupe → Settings → AI Access." };
-            return Err(Fail::new("blocked", format!("Permission denied: {why}.{ask} Without it, execute_query returns rows within the connection's limits.")).on(cfg).sql(&op, sql));
+            // Only where the user can change it: Production MySQL exports have no switch.
+            let ask = if p.exports && p.production_exports { "" } else { " The user can allow it in Loupe → Settings → AI Access." };
+            return Err(Fail::new("blocked", format!("Permission denied: {why}.{ask} Without output, execute_query returns rows within the connection's limits.")).on(cfg).sql(&op, sql));
         }
         let prod = cfg.environment.as_deref() == Some("production");
         let l = p.limits.export_for(cfg.environment.as_deref());
@@ -1017,7 +1024,7 @@ impl Agent {
             "durationMs": t0.elapsed().as_millis() as u64,
             "note": notes.join(" "),
         });
-        let message = format!("Exported {} rows ({}) to {name}.{}", x.rows, size(x.bytes), cut.map(|c| format!(" {c}")).unwrap_or_default());
+        let message = format!("Exported {} row{} ({}) to {name}.{}", x.rows, if x.rows == 1 { "" } else { "s" }, size(x.bytes), cut.map(|c| format!(" {c}")).unwrap_or_default());
         Ok((out, Done { conn: Some(cfg.clone()), operation: op, sql: Some(sql.into()), rows: Some(x.rows), status: "ok", message: Some(message), ..Default::default() }))
     }
 
@@ -1061,20 +1068,23 @@ impl Agent {
             "connection": cfg.name, "environment": env_label(cfg.environment.as_deref()), "database": database,
             "statements": statements, "connected": connected, "ran": false, "note": note,
         });
-        let message = format!("{} “{name}” ({statements} statements, {}){}; nothing ran.", if existing { "Already held" } else { "Handed over" }, size(sql.len() as u64), if waiting { ", waiting for the user to open it" } else { " in a query page" });
+        let message = format!("{} “{name}” ({statements} statement{}, {}){}; nothing ran.", if existing { "Already held" } else { "Handed over" }, if statements == 1 { "" } else { "s" }, size(sql.len() as u64), if waiting { ", waiting for the user to open it" } else { " in a query page" });
         Ok((out, Done { conn: Some(cfg.clone()), operation: "OPEN IN EDITOR".into(), status: "ok", message: Some(message), ..Default::default() }))
     }
 
     /// A write may commit now: this session may still act, AI Access is on, and the connection (still saved) still
-    /// allows the statement's class. Asked right before COMMIT; an Err rolls the write back.
+    /// allows the statement's class. Asked right before COMMIT (a MySQL schema change commits by itself, so it is asked before the statement is sent); an Err rolls the write back or keeps it from being sent.
     pub(super) fn may_commit(&self, conn_id: &str, class: guard::Class) -> Result<(), DbError> {
+        let saved = settings::load(&self.m.dir());
+        let unsent = class == guard::Class::Schema && saved.as_ref().is_ok_and(|all| all.iter().any(|c| c.id == conn_id && c.engine == "mysql"));
+        let then = if unsent { "before the statement was sent, so it did not run" } else { "while the statement ran, so it was rolled back" };
         if !self.m.current(&self.session_id, &self.client_id) {
-            return Err(DbError::input("Permission denied: this Loupe client was revoked or its session ended while the statement ran, so it was rolled back."));
+            return Err(DbError::input(format!("Permission denied: this agent was revoked, Loupe MCP was turned off or its session ended {then}.")));
         }
         let p = self.m.policy();
-        let cfg = settings::load(&self.m.dir())?.into_iter().find(|c| c.id == conn_id).ok_or_else(|| DbError::input("Permission denied: the connection was removed."))?;
+        let cfg = saved?.into_iter().find(|c| c.id == conn_id).ok_or_else(|| DbError::input("Permission denied: the connection was removed."))?;
         if !p.enabled || super::authorize(p.permission(conn_id), &cfg, class).is_err() {
-            return Err(DbError::input("Permission denied: writes were turned off for this connection while the statement ran, so it was rolled back."));
+            return Err(DbError::input(format!("Permission denied: what agents may do on this connection changed {then}.")));
         }
         Ok(())
     }

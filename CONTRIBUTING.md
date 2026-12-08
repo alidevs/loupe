@@ -30,6 +30,8 @@ so you can work on Loupe without touching your own connections or Keychain.
   ```
 
 - Match the code around you: the existing formatting, naming and comment style. Comments say why, not what.
+- Interface text (labels, menus, tooltips, accessible names, errors, messages to agents) follows
+  [Writing Loupe's interface](docs/writing.md).
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org): `fix(sql): …`, `feat(mcp): …`.
 
 ## Data in the repository

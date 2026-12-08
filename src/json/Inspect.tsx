@@ -18,16 +18,16 @@ function RowActions({ path, v }: { path: Path; v: unknown }) {
   const cond = lab.table && scalar && v !== undefined ? valueCondition(lab.engine, lab.col, lab.type, path, v) : null;
   return (
     <span className="row-acts" onClick={(e) => e.stopPropagation()}>
-      <button data-tip="Copy value" onClick={() => copy(typeof v === "string" ? v : JSON.stringify(v, null, 2), "Copied value")}>
+      <button data-tip="Copy value" aria-label="Copy value" onClick={() => copy(typeof v === "string" ? v : JSON.stringify(v, null, 2), "Copied value")}>
         <Copy size={12} />
       </button>
       {sql && (
-        <button data-tip={`Copy as SQL\n${sql}`} onClick={() => copy(sql, "Copied")}>
+        <button data-tip={`Copy SQL path\n${sql}`} aria-label="Copy SQL path" onClick={() => copy(sql, "Copied SQL path")}>
           <span className="mono" style={{ fontSize: 10 }}>{lab.engine === "postgres" ? "#>" : "->"}</span>
         </button>
       )}
       {lab.table && cond && (
-        <button data-tip={`Filter ${lab.table.name} where\n${pathText(path, lab.col)} = ${numText(v)}`} onClick={() => filterRows(lab.table!, lab.pk, cond)}>
+        <button data-tip={`Filter ${lab.table.name} where\n${pathText(path, lab.col)} = ${numText(v)}`} aria-label="Filter rows where this path equals this value" onClick={() => filterRows(lab.table!, lab.pk, cond)}>
           <FunnelSimple size={12} />
         </button>
       )}
@@ -331,7 +331,7 @@ export function Sheet({ v, path, rare, refs }: { v: Record<string, Json>; path: 
     <div className="sheet">
       {refs && refs.length > 0 && (
         <div className="refs">
-          <span className="label">Referenced by</span>
+          <span className="label">Referenced in this document</span>
           {refs.map((r) => (
             <button key={pkey(r.path)} className="ref" onClick={() => nav(r.path)}>
               <ArrowBendDownRight size={11} />
@@ -436,10 +436,10 @@ function ItemStepper({ arrPath, index, info }: { arrPath: Path; index: number; i
   return (
     <div className="stepper">
       <div className="st-row">
-        <button className="btn icon outline" disabled={index === 0} onClick={() => nav([...arrPath, index - 1], "replace")} data-tip="Previous  ←">
+        <button className="btn icon outline" disabled={index === 0} onClick={() => nav([...arrPath, index - 1], "replace")} data-tip="Previous  ←" aria-label="Previous item">
           <CaretLeft size={12} weight="bold" />
         </button>
-        <button className="btn icon outline" disabled={index >= arr.length - 1} onClick={() => nav([...arrPath, index + 1], "replace")} data-tip="Next  →">
+        <button className="btn icon outline" disabled={index >= arr.length - 1} onClick={() => nav([...arrPath, index + 1], "replace")} data-tip="Next  →" aria-label="Next item">
           <CaretRight size={12} weight="bold" />
         </button>
         <span className="st-pos mono">

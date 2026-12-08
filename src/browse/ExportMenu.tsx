@@ -7,7 +7,7 @@ import { api, isDbError, requestId, type ExportFormat, type ExportProgress, type
 import { KEY, type Row, type Table } from "../data/model";
 import { useSettings } from "../data/settings";
 import { useDb, useStore } from "../store";
-import { bytes, duration, grouped } from "../lib/format";
+import { bytes, duration, grouped, plural, took } from "../lib/format";
 import { exportName, FORMAT_EXT, FORMAT_LABEL, FORMATS, formatGrid, registerExporter } from "../lib/export";
 import { Popover, usePop } from "../ui/Popover";
 import { dataColumns, sortRows } from "./Grid";
@@ -66,7 +66,7 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
       const path = await api.pickSavePath(`${exportName(which === "selected" ? `${name}-selection` : name)}.${FORMAT_EXT[format]}`, format);
       if (!path) return;
       await api.saveText(path, formatGrid(dataColumns(t, hidden), list, format, headers));
-      useStore.getState().notify(`Saved ${grouped(list.length)} ${list.length === 1 ? "row" : "rows"} as ${FORMAT_LABEL[format]}`);
+      useStore.getState().notify(`Saved ${plural(list.length, "row")} to ${path.split(/[\\/]/).pop()}`);
     } catch (e) {
       useStore.getState().notify(isDbError(e) ? e.message : String(e));
     }
@@ -128,7 +128,7 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
   const delimited = format === "csv" || format === "tsv";
   return (
     <>
-      <button className="btn" onClick={pop.open} data-tip="Copy or save these rows">
+      <button className="btn" onClick={pop.open} data-tip="Save rows to a file">
         <DownloadSimple size={13} /> Export
       </button>
       {pop.at && (
@@ -159,7 +159,7 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
               <span className="grow">Loaded rows</span>
               <span className="ex-n">{grouped(shown.length)}</span>
             </button>
-            <div className="ex-note">Saved as the grid shows them{hidden?.length ? ", without the hidden columns" : ""}.</div>
+            <div className="ex-note">Saved as the grid shows them{hidden?.length ? ", without the hidden columns" : ""}. NULL is written as an empty field in CSV and TSV, and as null in the JSON formats.</div>
             {source && (
               <>
                 <hr />
@@ -181,16 +181,16 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
               {job.stage === "confirm" && (
                 <>
                   <div className="cs-head">
-                    <div className="cs-title">Export the whole table?</div>
+                    <div className="cs-title">{source?.kind === "page" && source.req.where ? "Export all matching rows?" : "Export the whole table?"}</div>
                   </div>
                   <div className="cs-body">
                     <p className="ex-p">
                       <span className="mono">
                         {t.schema}.{t.name}
                       </span>{" "}
-                      holds about <b>{grouped(job.estimate)}</b> rows. A complete export reads all of them, which can take a while and write a large file.
+                      holds about <b>{grouped(job.estimate)}</b> rows. Exporting reads every matching row, which can take a while and write a large file.
                     </p>
-                    <p className="ex-p dim">The current filter and sort apply, so the file may be smaller. The count is the server's estimate.</p>
+                    <p className="ex-p dim">{source?.kind === "page" && source.req.where ? "The current filter and sort apply, so the file may be smaller. " : "The current sort applies. "}The count is the server's estimate.</p>
                   </div>
                   <div className="cs-foot">
                     <div className="cs-left" />
@@ -215,7 +215,7 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
                     </div>
                     <div className="ex-stats">
                       <span>
-                        <b>{grouped(job.rows)}</b> rows
+                        <b>{grouped(job.rows)}</b>{plural(job.rows, "row").slice(grouped(job.rows).length)}
                       </span>
                       <span>{bytes(job.bytes)}</span>
                       <span>{duration(now - job.t0)}</span>
@@ -236,7 +236,7 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
                   </div>
                   <div className="cs-body">
                     <div className="cs-result ok">
-                      Saved {grouped(job.summary.rows)} {job.summary.rows === 1 ? "row" : "rows"} ({bytes(job.summary.bytes)}) in {job.summary.ms < 1000 ? `${job.summary.ms} ms` : duration(job.summary.ms)}.
+                      Saved {plural(job.summary.rows, "row")} ({bytes(job.summary.bytes)}) in {took(job.summary.ms)}.
                     </div>
                     <div className="ex-path">{job.summary.path}</div>
                   </div>
@@ -254,7 +254,7 @@ export function ExportMenu({ gridKey, table: t, rows, serverSort, source, name, 
               {job.stage === "error" && (
                 <>
                   <div className="cs-head">
-                    <div className="cs-title">{job.cancelled ? "Export cancelled" : "Export failed"}</div>
+                    <div className="cs-title">{job.cancelled ? "Export canceled" : "Export failed"}</div>
                   </div>
                   <div className="cs-body">
                     <div className={job.cancelled ? "cs-result" : "cs-result bad"}>{job.cancelled ? "Nothing was saved." : job.message}</div>

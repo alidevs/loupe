@@ -186,7 +186,7 @@ const marksF = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-const statementExtensions = (engine: "postgres" | "mysql"): Extension => [engineF.of(engine), scriptF, ticksF, marksF, statementGutter()];
+const statementExtensions = (engine: "postgres" | "mysql"): Extension => [engineF.of(engine), scriptF, ticksF, marksF, statementGutter(), exposeStatements];
 
 function status(s: EditorState): StmtStatus {
   const all = piecesOfState(s);
@@ -211,6 +211,9 @@ class StmtMarker extends GutterMarker {
     readonly n: number | null,
     readonly cls: string,
     readonly tip: string,
+    /** Ticked (the class says so too, which `eq` compares), and why the statement cannot run, if it cannot. */
+    readonly on: boolean,
+    readonly problem: string | null,
   ) {
     super();
   }
@@ -223,10 +226,38 @@ class StmtMarker extends GutterMarker {
     if (this.n != null) {
       el.textContent = String(this.n);
       el.dataset.tip = this.tip;
+      el.dataset.n = String(this.n);
+      // A control, not decoration: named and announced as a checkbox (Space or Enter ticks it: see tickAt). One Tab stop for the
+      // whole gutter, on the caret's statement; ↑ and ↓ move between markers, so Tab never walks every statement before the text.
+      el.setAttribute("role", "checkbox");
+      el.setAttribute("aria-checked", String(this.on));
+      el.setAttribute("aria-label", this.problem ? `Statement ${this.n} cannot run. ${this.problem}` : `Statement ${this.n} for Checked Statements`);
+      if (this.problem) el.setAttribute("aria-disabled", "true");
+      el.tabIndex = this.cls.includes(" cur") ? 0 : -1;
     }
     return el;
   }
 }
+
+/** Ticks or unticks the statement a gutter event came from. Null when the line holds none, or it cannot run (nothing is ticked then). */
+function tickAt(view: EditorView, line: { from: number; to: number }) {
+  const all = piecesOfState(view.state);
+  const p = all.length > 1 ? all.find((s) => s.from <= line.to && s.to >= line.from) : undefined;
+  if (!p || p.problem) return null;
+  view.dispatch({ effects: toggleTick.of({ from: p.from, to: p.to }) });
+  return p;
+}
+
+/** CodeMirror hides its gutters from assistive technology. The statement markers are controls, so that gutter is exposed again and the line numbers stay hidden. Built after the gutters (statementExtensions lists it after them). */
+const exposeStatements = ViewPlugin.fromClass(
+  class {
+    constructor(view: EditorView) {
+      const gutters = view.dom.querySelector(".cm-gutters");
+      gutters?.removeAttribute("aria-hidden");
+      gutters?.querySelector(".cm-lineNumbers")?.setAttribute("aria-hidden", "true");
+    }
+  },
+);
 
 function statementGutter(): Extension {
   return gutter({
@@ -241,17 +272,28 @@ function statementGutter(): Extension {
       const on = tickedNs(view.state).has(p.n);
       const first = view.state.doc.lineAt(p.from).from === line.from;
       const cls = `${first ? "head" : "cont"}${cur ? " cur" : ""}${on ? " on" : ""}${p.problem ? " bad" : ""}`;
-      const tip = p.problem ? `Statement ${p.n} cannot run: ${p.problem}` : `Statement ${p.n}${on ? " · checked for Run Checked" : ""}\nClick to ${on ? "uncheck" : "check"} it for Run Checked`;
-      return new StmtMarker(first ? p.n : null, cls, tip);
+      const tip = p.problem ? `Statement ${p.n} cannot run. ${p.problem}` : `Statement ${p.n}${on ? " · checked" : ""}\nClick to ${on ? "uncheck" : "check"} it for Checked Statements`;
+      return new StmtMarker(first ? p.n : null, cls, tip, on, p.problem ?? null);
     },
     lineMarkerChange: (u) => u.docChanged || u.selectionSet || u.transactions.some((tr) => tr.effects.some((e) => e.is(toggleTick) || e.is(clearTicks))),
     domEventHandlers: {
-      mousedown(view, line) {
-        const all = piecesOfState(view.state);
-        const p = all.length > 1 ? all.find((s) => s.from <= line.to && s.to >= line.from) : undefined;
-        if (!p || p.problem) return false;
-        view.dispatch({ effects: toggleTick.of({ from: p.from, to: p.to }) });
-        return true;
+      mousedown: (view, line) => !!tickAt(view, line),
+      // Space or Enter on a focused marker ticks it. The marker is drawn again (its state changed), so the focus goes to the new one: the next press ticks it back.
+      // ↑ and ↓ move the focus to the previous or next statement's marker.
+      keydown(view, line, event) {
+        const key = (event as KeyboardEvent).key;
+        if (key === "ArrowUp" || key === "ArrowDown") {
+          const marks = [...view.dom.querySelectorAll<HTMLElement>(".cm-stmt[data-n]")];
+          const i = marks.indexOf(event.target as HTMLElement);
+          const next = i < 0 ? undefined : marks[i + (key === "ArrowUp" ? -1 : 1)];
+          if (!next) return i >= 0;
+          next.focus();
+          return true;
+        }
+        if (key !== " " && key !== "Enter") return false;
+        const p = tickAt(view, line);
+        if (p) view.dom.querySelector<HTMLElement>(`.cm-stmt[data-n="${p.n}"]`)?.focus();
+        return !!p;
       },
     },
   });

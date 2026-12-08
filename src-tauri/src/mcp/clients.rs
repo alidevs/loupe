@@ -96,9 +96,9 @@ fn current(kind: &str) -> Result<Option<Value>, String> {
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("Cannot read {}: {e}", path.display())),
+        Err(e) => return Err(format!("Could not read {}: {e}.", path.display())),
     };
-    let v: Value = serde_json::from_str(&jsonc::plain(&text)).map_err(|e| format!("{} is not valid JSON: {e}", path.display()))?;
+    let v: Value = serde_json::from_str(&jsonc::plain(&text)).map_err(|e| format!("Could not read {}: it is not valid JSON ({e}).", path.display()))?;
     Ok(v.get(section).and_then(|s| s.get(NAME)).cloned())
 }
 
@@ -174,22 +174,23 @@ fn provision(m: &Mcp, kind: &str) -> Res<Client> {
 fn install(kind: &str, client_id: &str) -> Res<()> {
     let value = entry(kind, client_id);
     if kind == "claude-code" {
-        let claude = program(kind).ok_or_else(|| DbError::input("Claude Code's claude command was not found. Copy the configuration instead."))?;
+        let claude = program(kind).ok_or_else(|| DbError::input("Loupe did not find the claude command in the usual folders, so it cannot add itself to Claude Code. Use Copy configuration and add it yourself."))?;
         let _ = std::process::Command::new(&claude).args(["mcp", "remove", NAME, "--scope", "user"]).output();
-        let out = std::process::Command::new(&claude).args(["mcp", "add-json", NAME, &value.to_string(), "--scope", "user"]).output().map_err(|e| DbError::input(format!("Could not run claude: {e}")))?;
+        let out = std::process::Command::new(&claude).args(["mcp", "add-json", NAME, &value.to_string(), "--scope", "user"]).output().map_err(|e| DbError::input(format!("Could not run claude: {e}.")))?;
         if !out.status.success() {
-            return Err(DbError::input(format!("claude mcp add-json failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+            let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(DbError::input(format!("claude mcp add-json failed{}", if why.is_empty() { ".".to_string() } else { format!(": {why}") })));
         }
         return Ok(());
     }
     let (path, section) = config_file(kind);
     let next = match std::fs::read_to_string(&path) {
-        Ok(text) => jsonc::upsert(&text, section, NAME, &value).map_err(|e| DbError::input(format!("{}: {e}", path.display())))?,
+        Ok(text) => jsonc::upsert(&text, section, NAME, &value).map_err(|e| DbError::input(format!("Could not update {}: {e}.", path.display())))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let schema = if kind == "omp" { "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json" } else { "https://opencode.ai/config.json" };
             serde_json::to_string_pretty(&json!({ "$schema": schema, section: { NAME: value } })).unwrap_or_default() + "\n"
         }
-        Err(e) => return Err(DbError::input(format!("Cannot read {}: {e}", path.display()))),
+        Err(e) => return Err(DbError::input(format!("Could not read {}: {e}.", path.display()))),
     };
     replace(&path, &next)
 }
@@ -206,15 +207,15 @@ fn uninstall(kind: &str, client_id: &str) -> Res<()> {
         return Ok(());
     }
     let (path, section) = config_file(kind);
-    let text = std::fs::read_to_string(&path).map_err(|e| DbError::input(format!("Cannot read {}: {e}", path.display())))?;
-    let next = jsonc::remove(&text, section, NAME).map_err(|e| DbError::input(format!("{}: {e}", path.display())))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| DbError::input(format!("Could not read {}: {e}.", path.display())))?;
+    let next = jsonc::remove(&text, section, NAME).map_err(|e| DbError::input(format!("Could not update {}: {e}.", path.display())))?;
     replace(&path, &next)
 }
 
 /// Write a new file and rename it into place, keeping the old file's permissions.
 fn replace(path: &Path, text: &str) -> Res<()> {
     let dir = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Cannot create {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Could not create {}: {e}.", dir.display())))?;
     let tmp = dir.join(format!(".{}.loupe-{}", path.file_name().and_then(|n| n.to_str()).unwrap_or("config"), uuid::Uuid::new_v4().simple()));
     let r = std::fs::write(&tmp, text)
         .and_then(|_| match std::fs::metadata(path) {
@@ -224,7 +225,7 @@ fn replace(path: &Path, text: &str) -> Res<()> {
         .and_then(|_| std::fs::rename(&tmp, path));
     r.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        DbError::input(format!("Cannot save {}: {e}", path.display()))
+        DbError::input(format!("Could not save {}: {e}.", path.display()))
     })
 }
 
@@ -259,7 +260,7 @@ pub fn mcp_client_snippet(h: tauri::AppHandle, kind: String) -> Res<String> {
     let m = mcp(&h);
     let kind = known(&kind)?;
     provision(&m, kind)?;
-    status(&m, kind).snippet.ok_or_else(|| DbError::input("The client could not be set up."))
+    status(&m, kind).snippet.ok_or_else(|| DbError::input("Could not set this agent up."))
 }
 
 /// Forget the client: its sessions end, its secret leaves the Keychain, and Loupe's entry leaves its configuration.
@@ -276,7 +277,8 @@ pub async fn mcp_revoke(h: tauri::AppHandle, kind: String) -> Res<Vec<Status>> {
     }
     crate::identity::abort_point("revoke-secret");
     let id = c.id.clone();
-    tauri::async_runtime::spawn_blocking(move || uninstall(kind, &id)).await.map_err(|e| DbError::input(e.to_string()))??;
+    // The client is already revoked here: a failure now only leaves its entry in the configuration, and the message says so.
+    tauri::async_runtime::spawn_blocking(move || uninstall(kind, &id)).await.map_err(|e| DbError::input(e.to_string()))?.map_err(|e| DbError::input(format!("Revoked: {} can no longer connect, but its “loupe” entry is still in its configuration. {} Delete the entry yourself.", super::label(kind), e.message)))?;
     Ok(statuses(&m))
 }
 

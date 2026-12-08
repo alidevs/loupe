@@ -53,10 +53,10 @@ impl Folder {
 }
 
 pub const NOT_SAVED: &str = "Choose where to save the file first. Loupe writes only to a location picked in the save dialog.";
-pub const NOT_DROPPED: &str = "Drop the SQL file on the editor to open it. Loupe opens only files dropped on its window.";
-pub const NOT_IMPORTED: &str = "Choose the Tabularis export with Import first. Loupe reads only the file picked in the dialog.";
+pub const NOT_DROPPED: &str = "Drop the SQL file on the query editor to open it. Loupe opens only a file you have dropped there.";
+pub const NOT_IMPORTED: &str = "Choose the export file with Import connections… first. Loupe reads only the file picked in the dialog.";
 pub const NOT_REVEALED: &str = "Finder can show only files Loupe saved for you.";
-pub const NOT_CA: &str = "Choose the CA certificate with Choose…. Loupe reads only a certificate picked in the file dialog.";
+pub const NOT_CA: &str = "Pick the CA certificate with the Choose… button. Loupe reads only a certificate picked in the file dialog.";
 
 #[derive(Default)]
 struct State {

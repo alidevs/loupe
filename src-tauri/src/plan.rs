@@ -47,12 +47,9 @@ pub fn statement(engine: &str, server_version: &str, sql: &str, analyze: bool) -
     if engine == "postgres" {
         return Ok(if analyze { format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {body}") } else { format!("EXPLAIN (FORMAT JSON) {body}") });
     }
-    let v = mysql_version(server_version).ok_or_else(|| DbError::input(format!("Plans need MySQL 8.0.16 or later; this server is {server_version}.")))?;
-    if v < (8, 0, 16) {
-        return Err(DbError::input(format!("Plans need MySQL 8.0.16 or later; this server is {server_version}.")));
-    }
-    if analyze && v < (8, 0, 18) {
-        return Err(DbError::input(format!("Analyze needs MySQL 8.0.18 or later; this server is {server_version}.")));
+    let min = if analyze { (8, 0, 18) } else { (8, 0, 16) };
+    if !mysql_version(server_version).is_some_and(|v| v >= min) {
+        return Err(DbError::input(format!("{} needs MySQL {}.{}.{} or later. This server is {server_version}.", if analyze { "Analyze" } else { "Explain" }, min.0, min.1, min.2)));
     }
     Ok(if analyze { format!("EXPLAIN ANALYZE {body}") } else { format!("EXPLAIN FORMAT=TREE {body}") })
 }

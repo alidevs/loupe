@@ -254,7 +254,7 @@ export interface Piece {
 export const pieceAt = (all: Piece[], pos: number) => all.find((s) => s.from <= pos && pos <= s.to) ?? all.findLast((s) => s.to < pos) ?? all[0] ?? null;
 
 const lineOf = (text: string, at: number) => text.slice(0, at).split("\n").length;
-const OPEN: Record<string, string> = { str: "a string or dollar-quoted body", qid: "a quoted name", cm: "a comment" };
+const OPEN: Record<string, string> = { str: "A string or dollar-quoted body", qid: "A quoted name", cm: "A comment" };
 
 /** The text between two statement boundaries (or an end of the text). It holds a statement unless it is only space and comments. */
 interface Slot {
@@ -382,7 +382,7 @@ function piecesOf(slots: Slot[], open: Tok | null, lineAt: (pos: number) => numb
   }
   const tail = pieces[pieces.length - 1];
   if (open && tail && open.from >= tail.from && open.from < tail.to && !tail.problem)
-    tail.problem = `Incomplete: ${OPEN[open.k] ?? "a quoted part"} that starts on line ${lineAt(open.from)} is never closed, so where this statement ends cannot be told.`;
+    tail.problem = `${OPEN[open.k] ?? "A quoted part"} that starts on line ${lineAt(open.from)} is never closed, so where this statement ends cannot be told.`;
   return pieces;
 }
 

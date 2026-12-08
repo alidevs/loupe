@@ -17,7 +17,7 @@ Object.assign(globalThis, {
 });
 const { api } = await import("../src/data/api");
 const { approx, dec, decAdd, fmtNum, timeVal } = await import("../src/dash/format");
-const { fit, minSize, newVar, newWidget, normalize, overlap, place } = await import("../src/dash/model");
+const { aggWord, fit, minSize, newVar, newWidget, normalize, overlap, place } = await import("../src/dash/model");
 const { CANCELLED, Runner } = await import("../src/dash/run");
 const { bins, boxes, days, kpiChange, misfit, shape, tiles } = await import("../src/dash/shape");
 const { detect, follow, mapFor, recommend } = await import("../src/dash/detect");
@@ -26,7 +26,7 @@ const suggest = (r: DashResult) => {
   const viz = recommend(r, f)[0].viz;
   return { viz, ...mapFor(viz, f, r) };
 };
-const { bind, columnRefs, comparisonUnset, cycle, rangeDays, refs, usedVars } = await import("../src/dash/vars");
+const { andList, bind, columnRefs, comparisonUnset, cycle, idleText, rangeDays, refs, usedVars } = await import("../src/dash/vars");
 
 const col = (name: string, category: string, type = category): ResultColumn => ({ name, category, type }) as unknown as ResultColumn;
 const result = (columns: ResultColumn[], rows: unknown[][]): DashResult => ({ columns, rows, ms: 1, truncated: false, cap: 10_000 }) as DashResult;
@@ -81,6 +81,17 @@ const V = (p: Partial<DashVar>): DashVar => ({ ...newVar([]), ...p });
   const c = V({ name: "c", type: "query", sql: "select id from z where r = :a" });
   assert.deepEqual(cycle([a, b, c], "postgres"), ["a", "b", "c", "a"]);
   assert.equal(cycle([a, b, V({ name: "c", type: "text" })], "postgres"), null, "a chain is fine");
+}
+
+/* What a person is told: why nothing runs, how names are listed, how a combine is named ------------------------------ */
+{
+  assert.equal(andList(["A"]), "A");
+  assert.equal(andList(["A", "B"]), "A and B");
+  assert.equal(andList(["A", "B", "C"]), "A, B and C");
+  assert.equal(idleText({ why: "connect" }, "run the query"), "Connect to run the query.");
+  assert.equal(idleText({ why: "arm" }, "run the query"), "Nothing runs on Production until you choose Run queries.", "the Production gate is not a connection fault");
+  assert.equal(idleText({ why: "database", reads: "app", on: "other" }, "load the choices"), "This dashboard reads app; the connection is on other.");
+  assert.equal(aggWord("avg"), "average", "a note says what the setting says");
 }
 
 /* Shaping ---------------------------------------------------------------------------------------------------------- */

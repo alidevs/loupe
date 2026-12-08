@@ -124,7 +124,8 @@
   color: var(--fg-3);
   font-weight: 400;
 }
-.ai-conn .ai-err {
+.ai-conn .ai-err,
+.ai-conn .ai-note {
   grid-column: 1 / -1;
   margin: 0 0 2px;
 }
@@ -306,7 +307,8 @@
 
 /* History: a dense list beside a reading pane, as in the query history */
 .ai-hist {
-  --ai-cols: 62px 96px 150px 88px 70px 64px 88px 10px minmax(0, 1fr);
+  /* The time column fits a 12-hour clock ("12:55:25 PM"): times follow the Mac's region format. */
+  --ai-cols: 86px 96px 150px 88px 70px 64px 88px 10px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
   display: flex;
@@ -565,7 +567,7 @@
 
 @media (max-width: 1300px) {
   .ai-hist {
-    --ai-cols: 58px 88px 130px 80px 66px 10px minmax(0, 1fr);
+    --ai-cols: 80px 88px 130px 80px 66px 10px minmax(0, 1fr);
   }
   .ai-cols .ai-r {
     display: none;

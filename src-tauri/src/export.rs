@@ -838,7 +838,7 @@ pub fn read_sql(path: &Path, file: File) -> Res<SqlFile> {
     if !meta.is_file() {
         return Err(DbError::input(format!("{name} is not a file.")));
     }
-    let too_big = || DbError::input(format!("{name} is larger than 5 MB; the query editor opens SQL files up to 5 MB."));
+    let too_big = || DbError::input(format!("{name} is larger than 5 MB, the most the query editor opens."));
     if meta.len() > MAX_SQL_FILE {
         return Err(too_big());
     }
@@ -927,7 +927,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("folder.sql")).unwrap();
         assert!(err(&dir.join("folder.sql")).contains("not a file"));
         let big = write("big.sql", &vec![b'-'; (MAX_SQL_FILE + 1) as usize]);
-        assert!(err(&big).contains("up to 5 MB"));
+        assert!(err(&big).contains("larger than 5 MB, the most the query editor opens"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

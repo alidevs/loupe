@@ -6,12 +6,10 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CaretRight, Check, PencilSimple, WarningCircle } from "@phosphor-icons/react";
 import type { ConnConfig } from "../data/api";
-import { grouped } from "../lib/format";
+import { duration, grouped } from "../lib/format";
 import { EnvBadge } from "../ui/Env";
 import { unbounded, type Piece } from "./scope";
 import { TX_IDLE, type Pending } from "./tx";
-
-export const idleText = (ms: number) => (ms % 60000 ? `${Math.round(ms / 1000)} seconds` : `${ms / 60000} minutes`);
 
 /** What a SET @name = … in a transaction means, wherever it is explained. */
 export const VARS_NOTE = "User variables (@name) last until this transaction ends: they belong to its own connection, which closes on Commit or Roll Back, so no other query sees them. Roll Back does not undo the assignments, only the table changes.";
@@ -42,11 +40,6 @@ export const moved = (ps: Checked[]) => ps.filter((p) => p.outside && (p.write |
 /** A read after the script's COMMIT. It runs before your Commit, so it sees pending changes, not committed data. */
 export const pendingRead = (p: Partial<Checked>) => p.outside === "after" && !p.write && !p.temp && !p.vars && !p.session && !p.schema && !p.refused;
 export const PENDING_NOTE = "Runs before your Commit, so it reads this transaction's pending changes, not committed data.";
-
-export const fmtClock = (ms: number) => {
-  const s = Math.floor(ms / 1000);
-  return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, "0")} s`;
-};
 
 /**
  * A confirmation sheet's keys and its one-shot confirm. Cancel takes the focus; Escape cancels; Enter is swallowed
@@ -126,7 +119,7 @@ export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }
         <Banner conn={conn} />
         <div className="cs-head">
           <div className="cs-title" id="wm-title">
-            <PencilSimple size={14} /> {refused.length ? "Smart Run can't run this" : mv.length ? "Run as one transaction?" : sends.length === 1 ? "Run in a transaction?" : `Run ${sends.length} statements in a transaction?`}
+            <PencilSimple size={14} /> {refused.length ? "Smart Run cannot run this" : mv.length ? "Run as one transaction?" : sends.length === 1 ? "Run in a transaction?" : `Run ${sends.length} statements in a transaction?`}
           </div>
           <div className="mg-meta">
             {conn.name} <EnvBadge env={conn.environment} /> <span className="mg-sep">·</span> <span className="mono">{database}</span>
@@ -144,7 +137,7 @@ export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }
                 <WarningCircle size={14} weight="fill" />
                 <div>
                   <span>
-                    Smart Run holds every change in one transaction for your Commit or Roll Back. {refused.length === 1 ? "This statement can't run that way:" : `${refused.length} statements can't run that way:`}
+                    Smart Run holds every change in one transaction for your Commit or Roll Back. {refused.length === 1 ? "This statement cannot run that way:" : `${refused.length} statements cannot run that way:`}
                   </span>
                   <ul>
                     {reasons.slice(0, 3).map(([why, ps]) => (
@@ -223,10 +216,10 @@ export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }
           {!refused.length && (
             <ul className="mg-notes">
               <li>
-                Nothing commits until you choose Commit. A failure, Cancel or {idleText(pending?.idleMs ?? TX_IDLE.ms)} idle rolls everything back.
+                Nothing commits until you choose Commit. A failed statement, a canceled run, or {duration(pending?.idleMs ?? TX_IDLE.ms)} with nothing running rolls everything back.
               </li>
-              {handled.length > 0 && <li>The script's BEGIN and COMMIT aren't sent: Loupe's transaction stands in for them.</li>}
-              {pieces.some((p) => p.vars) && <li>@variables end with the transaction; Roll Back doesn't undo the assignments.</li>}
+              {handled.length > 0 && <li>The script's BEGIN and COMMIT are not sent: Loupe's transaction stands in for them.</li>}
+              {pieces.some((p) => p.vars) && <li>@variables end with the transaction; Roll Back does not undo the assignments.</li>}
               {pieces.some((p) => p.temp) && <li>Temporary tables end with the transaction.</li>}
               {pieces.some((p) => p.session) && <li>USE and session settings last until the transaction ends, on its own connection only.</li>}
             </ul>

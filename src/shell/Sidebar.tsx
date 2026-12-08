@@ -7,6 +7,7 @@ import { SIDEBAR_WIDTH, useSettings } from "../data/settings";
 import { count } from "../lib/format";
 import { openSqlEditor, recordOf, useDb, useLoc, useStore } from "../store";
 import { startDrag } from "../ui/drag";
+import { menuKey } from "../ui/ContextMenu";
 import { databaseMenu, stalePinMenu, tableMenu } from "./menus";
 import { movePin, pinKey, usePins, type Pin } from "./pins";
 
@@ -29,7 +30,7 @@ function openTable(id: string) {
 /** One table in the list. Memoised: moving to another table re-renders the two rows whose highlight changes, not thousands. */
 const TableRow = memo(function TableRow({ t, on, engine, pk, top }: { t: Table; on: boolean; engine: Engine; pk: string; top: number }) {
   return (
-    <button className={`side-item ${on ? "on" : ""}`} style={{ top }} onClick={() => openTable(t.id)} onContextMenu={(e) => (e.preventDefault(), tableMenu(e, t, engine, pk))} data-tip={t.comment}>
+    <button className={`side-item ${on ? "on" : ""}`} style={{ top }} onClick={() => openTable(t.id)} onContextMenu={(e) => (e.preventDefault(), tableMenu(e, t, engine, pk))} onKeyDown={(e) => menuKey(e, (under) => tableMenu(under, t, engine, pk))} data-tip={t.comment}>
       {t.kind === "table" || t.kind === "partitioned table" ? <TableIcon size={13} className="ico" /> : <Eye size={13} className="ico" />}
       <span className={`nm ${t.kind.includes("view") ? "view" : ""}`}>{t.name}</span>
       <span className="ct mono" data-tip={t.estimate == null ? undefined : "Estimated rows"}>{t.estimate == null ? "" : count(t.estimate)}</span>
@@ -248,19 +249,21 @@ export function Sidebar() {
     );
   };
 
+  const width = useSettings((s) => s.sidebarWidth);
+
   return (
     <aside className="sidebar">
-      <div className="side-db" onContextMenu={(e) => (e.preventDefault(), databaseMenu(e, db.name))} data-tip={`${db.name}\nRight-click for a SQL editor in it`}>
+      <div className="side-db" onContextMenu={(e) => (e.preventDefault(), databaseMenu(e, db.name))} data-tip={`${db.name}\nRight-click for a new query in it`}>
         <DbIcon size={13} className="ico" />
         <span className="nm">{db.name}</span>
-        <button className="btn icon" aria-label={`Open SQL Editor in ${db.name}`} data-tip="Open SQL Editor in this database" onClick={() => openSqlEditor(db.name)}>
+        <button className="btn icon" aria-label={`New query in ${db.name}`} data-tip="New query in this database" onClick={() => openSqlEditor(db.name)}>
           <Code size={13} />
         </button>
       </div>
       <div className="side-search">
         <label className="field">
           <MagnifyingGlass size={12} weight="bold" />
-          <input ref={input} id="table-filter" placeholder="Filter tables" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), input.current?.blur())} />
+          <input ref={input} id="table-filter" aria-label="Filter tables" placeholder="Filter tables" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Escape" && (setQ(""), input.current?.blur())} />
           <kbd>/</kbd>
         </label>
       </div>
@@ -289,6 +292,7 @@ export function Sidebar() {
                     onPointerDown={(e) => movable && reorder(e, pins.indexOf(p))}
                     onClick={() => (dragged.current ? (dragged.current = false) : openTable(t.id))}
                     onContextMenu={(e) => (e.preventDefault(), tableMenu(e, t, conn.engine, pk))}
+                    onKeyDown={(e) => menuKey(e, (under) => tableMenu(under, t, conn.engine, pk))}
                     data-tip={movable ? `${t.schema}.${t.name}\nDrag to reorder` : `${t.schema}.${t.name}`}
                   >
                     {t.kind === "table" || t.kind === "partitioned table" ? <TableIcon size={13} className="ico" /> : <Eye size={13} className="ico" />}
@@ -301,7 +305,7 @@ export function Sidebar() {
                     {label}
                   </button>
                 ) : (
-                  <button key={key} className="side-item pin gone" onContextMenu={(e) => (e.preventDefault(), stalePinMenu(e, pk, p))} data-tip={`${p.schema}.${p.name} is not in this database now. Right-click to unpin.`}>
+                  <button key={key} className="side-item pin gone" onContextMenu={(e) => (e.preventDefault(), stalePinMenu(e, pk, p))} onKeyDown={(e) => menuKey(e, (under) => stalePinMenu(under, pk, p))} data-tip={`${p.schema}.${p.name} is not in this database now. Right-click to unpin.`}>
                     <TableIcon size={13} className="ico" />
                     {label}
                   </button>
@@ -312,7 +316,7 @@ export function Sidebar() {
           {db.failed && <CatalogState db={db} conn={conn.id} />}
         </div>
         {db.loading && !db.tables.length ? <CatalogState db={db} conn={conn.id} quiet /> : <SchemaList db={db} q={q} current={loc.table} engine={conn.engine} pk={pk} />}
-        {!db.tables.length && !db.loading && !db.failed && <div className="side-empty dim">No tables or views visible to this user.</div>}
+        {!db.tables.length && !db.loading && !db.failed && <div className="side-empty dim">No tables or views are visible to this user.</div>}
       </div>
       {recent.length > 0 && (
         <section className="side-recent">
@@ -333,7 +337,17 @@ export function Sidebar() {
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize sidebar"
+        aria-valuenow={width}
+        aria-valuemin={SIDEBAR_WIDTH.min}
+        aria-valuemax={SIDEBAR_WIDTH.max}
+        tabIndex={0}
         onPointerDown={resize}
+        onKeyDown={(e) => {
+          // ← → move the edge by 16 px and Home resets it, as a drag and a double-click do.
+          const step = e.key === "ArrowRight" ? 16 : e.key === "ArrowLeft" ? -16 : 0;
+          if (step) (e.preventDefault(), useSettings.getState().set({ sidebarWidth: Math.max(SIDEBAR_WIDTH.min, Math.min(SIDEBAR_WIDTH.max, width + step)) }));
+          else if (e.key === "Home") (e.preventDefault(), useSettings.getState().set({ sidebarWidth: SIDEBAR_WIDTH.default }));
+        }}
         onDoubleClick={() => useSettings.getState().set({ sidebarWidth: SIDEBAR_WIDTH.default })}
         data-tip="Drag to resize · double-click to reset"
       />

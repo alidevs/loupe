@@ -91,8 +91,15 @@ export const useLive = create<Live>((set, get) => ({
   },
   async remove(id) {
     if (!(await get().disconnect(id, `Deleting ${nameOf(id)}`))) return false;
-    await api.deleteConnection(id);
-    set((s) => ({ configs: s.configs.filter((c) => c.id !== id) }));
+    const gone = () => set((s) => ({ configs: s.configs.filter((c) => c.id !== id) }));
+    try {
+      await api.deleteConnection(id);
+    } catch (e) {
+      // The settings are saved without the connection before its password leaves the Keychain: a "keychain" failure means it is gone.
+      if ((e as DbError).kind === "keychain") gone();
+      throw e;
+    }
+    gone();
     return true;
   },
   async connect(id, database = null, password = null) {

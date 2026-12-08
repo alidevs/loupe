@@ -16,6 +16,7 @@ import { ArrayChips, ElemTok, HlArea, lexJson, lexPgArray, lexSql, Toks } from "
 import { ArrayControl, arrayDraft, arrayProblem, sameArray, type ArrayDraft } from "./ArrayEdit";
 import { loadedRows } from "./usePages";
 import { extraDigits, fromPicker, temporalOf, toPicker, withZone, zoneOf, type Temporal } from "./temporal";
+import { plural } from "../lib/format";
 
 type Draft = ArrayDraft;
 interface Job {
@@ -40,16 +41,16 @@ export const useEditVersion = () => useEdit((s) => s.version);
 const BINARY_PG = /^bytea\b/i;
 const BINARY_MY = /^(binary|varbinary|tinyblob|blob|mediumblob|longblob|bit|geometry|point|linestring|polygon)\b/i;
 
-/** Null when the cell can be edited; otherwise the reason, in words for the person. */
-export function cellEditBlocker(t: Table, row: Row, col: Column): string | null {
-  if (t.id === "result") return "Query results are read-only. Open the table to change a value.";
-  if (t.kind !== "table" && t.kind !== "partitioned table") return `${t.kind[0].toUpperCase()}${t.kind.slice(1)}s cannot be edited.`;
-  if (!t.pk.length) return "This table has no primary key, so there is no way to be sure which row a change would hit.";
+/** Null when the cell can be edited; otherwise the reason, in words for the person. `short`: a few words, for a menu hint. */
+export function cellEditBlocker(t: Table, row: Row, col: Column, short = false): string | null {
+  if (t.id === "result") return short ? "read-only" : "Query results are read-only. Open the table to edit it.";
+  if (t.kind !== "table" && t.kind !== "partitioned table") return short ? t.kind : `${t.kind[0].toUpperCase()}${t.kind.slice(1)}s cannot be edited.`;
+  if (!t.pk.length) return short ? "no primary key" : "No primary key, so Loupe cannot tell which row to change.";
   const missing = t.pk.find((p) => row[p] === undefined);
-  if (missing) return `The primary key column ${missing} is not loaded for this row.`;
+  if (missing) return short ? "key not loaded" : `Primary key column ${missing} is not loaded for this row.`;
   const s = useStore.getState();
   const engine = resolve(s.history[s.cursor])?.conn.engine;
-  if ((engine === "mysql" ? BINARY_MY : BINARY_PG).test(col.type)) return "Binary columns cannot be edited here.";
+  if ((engine === "mysql" ? BINARY_MY : BINARY_PG).test(col.type)) return short ? "binary column" : "Binary columns cannot be edited here.";
   return null;
 }
 
@@ -352,12 +353,12 @@ function Editor({ job }: { job: Job }) {
 
   const keeps = tmp?.digits ? `${tmp.digits} fractional digit${tmp.digits === 1 ? "" : "s"}` : "whole seconds";
   const msgs: { text: string; tone?: "bad" }[] = d.isNull
-    ? [{ text: `Saves SQL NULL, which is not the same as an empty ${isArray ? "array" : "value"}.` }]
+    ? [{ text: `Saves SQL NULL${isArray ? ", not an empty array" : col.kind === "text" ? ", not an empty string" : ""}.` }]
     : [
         bad ? { text: bad, tone: "bad" as const } : null,
         pickerOff ? { text: `Edited as text: the date picker cannot show ${pickerOff}.` } : null,
         extra > 0 ? { text: `This column keeps ${keeps}. The database rounds the extra digits.` } : null,
-        tmp?.zoned && tmp.base === "stamp" ? { text: "Saved as one moment. It is shown in the connection's time zone, so the offset may change." } : null,
+        tmp?.zoned && tmp.base === "stamp" ? { text: "Saved as one moment. It is shown in the session time zone, so the offset may change." } : null,
         panel && !bad ? { text: `Valid JSON, ${lines} line${lines === 1 ? "" : "s"}.${col.nullable ? " Type null for a JSON null; Set NULL saves SQL NULL." : ""}` } : null,
         !panel && !multi && !tmp && col.kind === "text" ? { text: "⇧↵ adds a line." } : null,
         isArray && !d.literal && !bad ? { text: "⇧↵ adds an element, ⌥↑ ⌥↓ move it, ⌘⌫ removes it, ⌘⇧⌫ makes it NULL." } : null,
@@ -406,7 +407,7 @@ function Editor({ job }: { job: Job }) {
         )}
         <span className="ed-spacer" />
         <button type="button" className="btn ed-btn" onClick={close}>
-          Cancel <kbd>esc</kbd>
+          Cancel <kbd>Esc</kbd>
         </button>
         <button type="button" className="btn primary ed-btn" disabled={!!bad} onClick={stage}>
           Review change <kbd>{multi ? "⌘↵" : "↵"}</kbd>
@@ -593,12 +594,14 @@ function Review({ job }: { job: Job }) {
   const [preview, setPreview] = useState<EditPreview | null>(null);
   const [failed, setFailed] = useState<DbError | null>(null);
   const [refused, setRefused] = useState<DbError | null>(null);
-  const [seen, setSeen] = useState<{ value: Value } | null>(null);
+  const [seen, setSeen] = useState<{ value: Value } | { gone: true } | null>(null);
   const [busy, setBusy] = useState<"save" | "reload" | null>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const identity = t.pk.map((c) => `${c} = ${String(row[c])}`).join(", ");
   const database = useLive.getState().sessions[conn.id]?.session?.database ?? conn.database;
-  const current = seen ? seen.value : preview?.conflict ? fromWire(col, preview.current) : undefined;
+  // No row has the key any more (the preview found none, or the write did): there is no value to show, so nothing is "now NULL".
+  const gone = (!!seen && "gone" in seen) || preview?.matches === 0;
+  const current = gone ? undefined : seen && "value" in seen ? seen.value : preview?.conflict && preview.matches === 1 ? fromWire(col, preview.current) : undefined;
   // A save whose outcome is unknown is never offered again (sticky, whatever happens next): reloading the row shows what the database holds.
   const [unsure, setUnsure] = useState<string | null>(null);
   const ok = !!preview && preview.matches === 1 && !preview.conflict && !seen && !failed && unsure === null;
@@ -639,10 +642,10 @@ function Review({ job }: { job: Job }) {
       const res = await api.applyEdit(conn.id, request, requestId("edit"));
       patchRow(conn.id, t, row, { ...row, [col.name]: fromWire(col, res.value) });
       close();
-      notify(`Saved ${col.name} where ${identity}`);
+      notify(`Updated ${col.name} where ${identity}`);
     } catch (e) {
       const err = e as DbError;
-      if (isDbError(err) && err.kind === "conflict") setSeen({ value: detailValue(err.detail) });
+      if (isDbError(err) && err.kind === "conflict") setSeen(err.detail === null ? { gone: true } : { value: detailValue(err.detail) });
       else if (isDbError(err) && err.kind === "unknown") setUnsure(err.message);
       else setRefused(err);
       setBusy(null);
@@ -656,7 +659,7 @@ function Review({ job }: { job: Job }) {
       const fresh = toRows(res.columns, res.rows, t)[0];
       if (fresh) patchRow(conn.id, t, row, fresh);
       close();
-      notify(fresh ? "Row reloaded from the database" : "That row is no longer in the table");
+      notify(fresh ? "Row reloaded from the database" : "This row no longer exists.");
     } catch (e) {
       setRefused(e as DbError);
       setBusy(null);
@@ -683,7 +686,7 @@ function Review({ job }: { job: Job }) {
         )}
         <div className="cs-head">
           <div className="cs-title">Review change</div>
-          <span className="ed-sub">Nothing is written until you confirm</span>
+          <span className="ed-sub">Commits as soon as you confirm, outside any open transaction</span>
         </div>
         <div className="cs-body">
           <dl className="ed-dl">
@@ -718,11 +721,20 @@ function Review({ job }: { job: Job }) {
               <Check size={12} weight="bold" /> 1 row matches this key
             </div>
           )}
-          {preview && preview.matches !== 1 && <div className="ed-note bad">{preview.matches === 0 ? "No row has this key any more. It may have been deleted." : `${preview.matches} rows match this key. Changes apply to one row at a time, so nothing will run.`}</div>}
-          {noOffset && <div className="ed-note">No offset is given, so the connection's time zone applies.</div>}
+          {preview && preview.matches > 1 && <div className="ed-note bad">{`${plural(preview.matches, "row")} match this key. Changes apply to one row at a time, so nothing will run.`}</div>}
+          {noOffset && <div className="ed-note">No offset is given, so the session time zone applies.</div>}
+          {gone && (
+            <div className="ed-conflict">
+              <b>This row no longer exists.</b>
+              <span>Nothing was changed.</span>
+              <button className="btn outline" disabled={busy !== null} onClick={reload}>
+                {busy === "reload" ? "Reloading…" : "Reload row"}
+              </button>
+            </div>
+          )}
           {current !== undefined && (
             <div className="ed-conflict">
-              <b>The value in the database is not the one you started from.</b>
+              <b>This value has changed since you loaded it.</b>
               <span>It is now:</span>
               <pre className="ed-sql">
                 {current !== null && col.kind === "array" && Array.isArray(current) ? <ArrayChips v={current} elem={col.elem} max={200} /> : current !== null && (col.kind === "json" || col.kind === "array") ? <Line col={col} s={show(col, current)!} /> : <Shown s={show(col, current)} />}
@@ -777,10 +789,10 @@ function Review({ job }: { job: Job }) {
             </button>
           </div>
           <button className="btn" disabled={busy === "save"} onClick={close}>
-            Cancel
+            {unsure !== null ? "Close" : "Cancel"}
           </button>
           <button className="btn primary" disabled={!ok || busy !== null} onClick={confirm} data-tip="⌘↵">
-            {busy === "save" ? "Saving…" : "Confirm update"}
+            {busy === "save" ? "Updating…" : "Update value"}
           </button>
         </div>
       </div>

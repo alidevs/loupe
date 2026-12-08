@@ -41,7 +41,7 @@ function Term({ k, engine, open, onOpen, children }: { k: TermKey; engine: Plan[
 
 /* Indexes ------------------------------------------------------------------------------------------- */
 
-const FIT: Record<Fit, string> = { fits: "Fits the filter", maybe: "Can't tell", weak: "Later key", no: "Can't search it" };
+const FIT: Record<Fit, string> = { fits: "Can serve the filter", maybe: "Can't tell", weak: "Not the first key", no: "Can't serve the filter" };
 /** The engine-reported details shown before "more". */
 const DETAILS = 4;
 
@@ -186,10 +186,12 @@ function Inspector({ plan, node, text, insights, onPick }: { plan: Plan; node: P
         </ul>
         <h4>Is this a problem?</h4>
         <p className={`pi-verdict ${text.problem.tone}`}>
-          <span className="pi-tone">{TONE[text.problem.tone]}</span>
-          <span>
-            <Rich s={text.problem.text} />
-          </span>
+          <span className="pi-tone">{text.problem.label ?? TONE[text.problem.tone]}</span>
+          {text.problem.text && (
+            <span>
+              <Rich s={text.problem.text} />
+            </span>
+          )}
         </p>
         {text.check.length > 0 && (
           <>
@@ -411,7 +413,7 @@ function Explorer({ plan, db }: { plan: Plan; db: Database }) {
               <section className="pv-ins" aria-label="Insights">
                 <div className="label">Insights · {x.insights.length}</div>
                 {x.insights.map((i) => (
-                  <article key={i.key} className={`pv-card ${i.confidence}${i.node === sel ? " on" : ""}`} onClick={() => pick(i)}>
+                  <article key={i.key} className={`pv-card ${i.confidence}${i.node === sel ? " on" : ""}`} tabIndex={0} onClick={() => pick(i)} onKeyDown={(e) => e.target === e.currentTarget && (e.key === "Enter" || e.key === " ") && (e.preventDefault(), pick(i))}>
                     <header>
                       <WarningCircle size={14} weight="fill" className="pv-card-ic" />
                       <h4>
@@ -440,7 +442,7 @@ function Explorer({ plan, db }: { plan: Plan; db: Database }) {
                           ))}
                         </ul>
                       </dd>
-                      <dt>How sure</dt>
+                      <dt>Based on</dt>
                       <dd className="dim">{i.basis}</dd>
                     </dl>
                   </article>
@@ -451,7 +453,7 @@ function Explorer({ plan, db }: { plan: Plan; db: Database }) {
             <section className="pv-tree-wrap" aria-label="Execution plan">
               <div className="pv-cols">
                 <span>Operation</span>
-                <span>{plan.measured ? "Rows (estimated)" : "Rows, estimated"}</span>
+                <span>{plan.measured ? "Rows (estimate in brackets)" : "Rows (estimated)"}</span>
                 {plan.measured && <span>Loops</span>}
                 <span>{plan.measured ? "Self time" : "Own cost"}</span>
               </div>
@@ -459,6 +461,7 @@ function Explorer({ plan, db }: { plan: Plan; db: Database }) {
                 {visible.map((n) => {
                   const off = estimateOff(plan, n);
                   const w = share[n.id];
+                  const flag = flagged.has(n.id) ? x.insights.find((i) => i.node === n.id) : undefined;
                   return (
                     <div
                       key={n.id}
@@ -477,7 +480,7 @@ function Explorer({ plan, db }: { plan: Plan; db: Database }) {
                             type="button"
                             tabIndex={-1}
                             className={`pv-car${shut.has(n.id) ? "" : " open"}`}
-                            aria-label={shut.has(n.id) ? "Expand" : "Collapse"}
+                            aria-label={`${shut.has(n.id) ? "Expand" : "Collapse"} operation ${n.id + 1}, ${n.label}${n.table ? ` on ${n.table}` : ""}`}
                             onClick={(e) => (e.stopPropagation(), toggle(n.id))}
                           >
                             <CaretRight size={9} weight="bold" />
@@ -487,7 +490,7 @@ function Explorer({ plan, db }: { plan: Plan; db: Database }) {
                         )}
                         <span className={`pv-op op-${n.op}`}>{n.label}</span>
                         <span className="pv-obj mono">{object(n)}</span>
-                        {flagged.has(n.id) && <WarningCircle size={12} weight="fill" className="pv-flag" aria-label="Has an insight" />}
+                        {flag && <WarningCircle size={12} weight="fill" className="pv-flag" role="img" aria-label={`Has an insight: ${flag.title.replace(/`/g, "")}`} />}
                       </span>
                       <span className={`pv-rows mono${off ? " off" : ""}`} data-tip={off ? `Off by ${num(off)}× from the estimate` : undefined}>
                         {n.act ? (n.act.never ? "never ran" : num(actualTotal(n))) : num(n.est.rows)}

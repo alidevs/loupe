@@ -3,6 +3,7 @@
 import type { DashParam, Engine } from "../data/api";
 import { tokenize, unquote } from "../sql/scope";
 import type { DashVar } from "./model";
+import { dayDate } from "../lib/format";
 
 /** Every `:name` outside strings, quoted names and comments, in order. Not `x::int`, `:=`, or `a[lo:hi]`. */
 export function refs(sql: string, engine: Engine): string[] {
@@ -82,6 +83,18 @@ export function comparisonUnset(sql: string, engine: Engine, value: string, comp
 
 export const isIdent = (s: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
 
+/** "A", "A and B", "A, B and C". */
+export const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
+
+/** The one sentence for a query that uses a name no variable answers to. */
+export const unknownText = (name: string) => `The query uses :${name}, which is not a variable of this dashboard. Add it under Variables or correct the name.`;
+
+/** Why queries are not running now: no connection, Production waiting for Run queries, or the connection reads another database. */
+export type Idle = { why: "connect" } | { why: "arm" } | { why: "database"; reads: string; on: string };
+
+/** What a control that has to run a query says while none can; `to` finishes "Connect to …". */
+export const idleText = (idle: Idle | null, to: string) => (idle?.why === "arm" ? "Nothing runs on Production until you choose Run queries." : idle?.why === "database" ? `This dashboard reads ${idle.reads}; the connection is on ${idle.on}.` : `Connect to ${to}.`);
+
 /* Dates ------------------------------------------------------------------------------------------------------- */
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -121,7 +134,7 @@ export function rangeLabel(value: string): string {
   if (p) return p.label;
   const r = rangeDays(value);
   if (!r) return value;
-  const f = (s: string) => parseYmd(s)!.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+  const f = (s: string) => dayDate(parseYmd(s)!.getTime(), { month: "short", day: "numeric", year: "numeric" });
   return r[0] === r[1] ? f(r[0]) : `${f(r[0])} – ${f(r[1])}`;
 }
 

@@ -4,7 +4,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, isDbError, type TxEnded, type TxResult } from "../data/api";
-import { grouped } from "../lib/format";
+import { plural } from "../lib/format";
 import { useStore } from "../store";
 
 /** How long a transaction may sit with nothing running before the backend rolls it back. */
@@ -58,9 +58,15 @@ export function heldBy(open: Record<string, Pending>, conn: string, db: string, 
   })?.[1];
 }
 
+/** How a transaction whose rollback the server never confirmed is worded (tx.rs finish says the same): never "rolled back". */
+export const NOT_CONFIRMED = "The transaction was not committed, but the server did not confirm its rollback: it discards the transaction when it notices the connection closed.";
+/** tx.rs words a rollback it could not confirm with this phrase; "rolled back" is claimed only without it. */
+export const unconfirmed = (e: TxEnded | undefined) => !!e?.message.includes("did not confirm its rollback");
+
 /** Where a transaction stands, for labelling results it produced. */
-export function txOutcome(s: TxState, txId: string): "uncommitted" | TxEnded["outcome"] {
-  return s.ended[txId]?.outcome ?? "uncommitted";
+export function txOutcome(s: TxState, txId: string): "uncommitted" | "not committed" | TxEnded["outcome"] {
+  const e = s.ended[txId];
+  return e ? (unconfirmed(e) ? "not committed" : e.outcome) : "uncommitted";
 }
 
 export function patchOpen(k: string, f: (p: Pending) => Partial<Pending>) {
@@ -97,15 +103,13 @@ export function settle(e: TxEnded, authoritative: boolean) {
   }));
 }
 
-const count = (k: number, one: string) => `${grouped(k)} ${k === 1 ? one : `${one}s`}`;
-
 /** The transaction's changes in a phrase: "2 rows affected", or with temporary tables "2 persistent rows affected, 172
  *  temporary rows affected", and its schema changes, if any. "or more" follows a persistent count that statements may
  *  exceed (Pending.beyond). */
 export function rowsLine(p: Pending): string {
   const more = p.beyond.length > 0 ? " or more" : "";
-  const rows = p.temp ? `${count(p.affected, "persistent row")} affected${more}, ${count(p.temporary, "temporary row")} affected` : `${count(p.affected, "row")} affected${more}`;
-  return p.schema ? `${count(p.schema, "schema change")}, ${rows}` : rows;
+  const rows = p.temp ? `${plural(p.affected, "persistent row")} affected${more}, ${plural(p.temporary, "temporary row")} affected` : `${plural(p.affected, "row")} affected${more}`;
+  return p.schema ? `${plural(p.schema, "schema change")}, ${rows}` : rows;
 }
 const deciding = (k: string, on: boolean) => useTx.setState((s) => ({ deciding: { ...s.deciding, [k]: on } }));
 
@@ -117,7 +121,7 @@ export async function commitTx(k: string) {
   try {
     const e = await api.txCommit(p.connId, p.txId);
     settle(e, true);
-    useStore.getState().notify(e.outcome === "committed" ? `Committed: ${count(p.statements, "statement")}, ${rowsLine(p)}.` : e.message);
+    useStore.getState().notify(e.outcome === "committed" ? `Committed: ${plural(p.statements, "statement")}, ${rowsLine(p)}.` : e.message);
   } catch (e) {
     // Refused before COMMIT was sent (a statement still running): the transaction stays open.
     useStore.getState().notify(`Not committed: ${isDbError(e) ? e.message : String(e)}`);
@@ -132,11 +136,13 @@ export async function rollbackTx(k: string) {
   if (!p || useTx.getState().deciding[k]) return;
   deciding(k, true);
   try {
-    await api.txRollback(p.txId);
-    settle({ txId: p.txId, connId: p.connId, outcome: "rolled back", reason: "user", message: "Rolled back." }, false);
-    useStore.getState().notify("Rolled back. Nothing from the transaction was kept.");
+    // The answer says how it ended: a rollback the server did not confirm is "not committed", never "rolled back".
+    const e = await api.txRollback(p.txId);
+    if (e) settle(e, true);
+    else settle({ txId: p.txId, connId: p.connId, outcome: "rolled back", reason: "user", message: "Rolled back." }, false);
+    useStore.getState().notify(unconfirmed(useTx.getState().ended[p.txId]) ? "Not committed: the server did not confirm the rollback. It discards the transaction when it notices the connection closed." : "Rolled back. Nothing from the transaction was kept.");
   } catch (e) {
-    useStore.getState().notify(`Roll Back: ${isDbError(e) ? e.message : String(e)}`);
+    useStore.getState().notify(`Could not roll back: ${isDbError(e) ? e.message : String(e)}`);
   } finally {
     deciding(k, false);
   }

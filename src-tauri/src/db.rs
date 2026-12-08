@@ -201,7 +201,7 @@ where
     }
     match reach(o).await {
         Err(gone) => gone,
-        Ok(()) => DbError::new("timeout", format!("The server accepts connections but did not finish signing in within {} seconds: it is not responding.", SIGN_IN.as_secs())),
+        Ok(()) => DbError::new("timeout", format!("The server accepts connections but did not finish signing in within {} s: it is not responding.", SIGN_IN.as_secs())),
     }
 }
 
@@ -274,7 +274,7 @@ pub(crate) use first_trip;
 
 /// No answer to a round trip that sends nothing of the user's, on a fresh connection too.
 pub(crate) fn silence(limit: Duration) -> DbError {
-    DbError::new("timeout", format!("No answer from the database for {} seconds, on a new connection either. The network may have stopped passing traffic.", limit.as_secs()))
+    DbError::new("timeout", format!("No answer from the database for {} s, on a new connection either. The network may have stopped passing traffic.", limit.as_secs()))
 }
 
 /// Where a pool's connections go, for `reachable`; None over a Unix socket, which a network cannot drop.
@@ -311,7 +311,7 @@ pub(crate) async fn reach(o: &impl Endpoint) -> Res<()> {
         Ok(Ok(_)) => Ok(()),
         // Said after "Could not reach host:port" in the UI: the cause alone.
         Ok(Err(e)) => Err(DbError::new("connection", format!("{e}."))),
-        Err(_) => Err(DbError::new("connection", format!("No network connection within {} seconds.", REACH.as_secs()))),
+        Err(_) => Err(DbError::new("connection", format!("No network connection within {} s.", REACH.as_secs()))),
     }
 }
 
@@ -341,7 +341,7 @@ where
     if p.size() >= max && p.num_idle() == 0 {
         return busy(max);
     }
-    DbError::new("timeout", format!("A new connection did not finish signing in within {} seconds. The network may be very slow.", SIGN_IN.as_secs()))
+    DbError::new("timeout", format!("A new connection did not finish signing in within {} s. The network may be very slow.", SIGN_IN.as_secs()))
 }
 
 /// How long a statement waits for a connection that running statements hold: then it is told they are busy.
@@ -770,7 +770,7 @@ pub(crate) async fn commit<T>(sent: impl std::future::Future<Output = sqlx::Resu
             }
         }
         Ok(Err(e)) => Committed::Unknown(e.into()),
-        Err(_) => Committed::Unknown(DbError::new("connection", format!("The server did not answer COMMIT within {} seconds.", COMMIT_WAIT.as_secs()))),
+        Err(_) => Committed::Unknown(DbError::new("connection", format!("The server did not answer COMMIT within {} s.", COMMIT_WAIT.as_secs()))),
     }
 }
 
@@ -785,7 +785,7 @@ impl Committed {
             Committed::No(e) => Err(DbError { message: format!("COMMIT failed, so the server rolled the change back: {}", e.message), ..e }),
             Committed::Unknown(e) => Err(DbError {
                 kind: UNKNOWN,
-                message: format!("Outcome unknown: COMMIT was sent, but its outcome could not be confirmed ({}). The change may or may not have been committed: check the data before running it again.", e.message.trim_end_matches('.')),
+                message: format!("Outcome unknown: COMMIT was sent, but its outcome could not be confirmed ({}). The change may or may not have been committed. Check the data before running anything again.", e.message.trim_end_matches('.')),
                 ..e
             }),
         }
@@ -828,7 +828,7 @@ pub(crate) fn stop(pool: &Pool, pid: i64, held: impl Send + 'static) {
 pub(crate) fn classify(e: DbError, reason: Option<&'static str>, timeout_ms: u64, started: Instant) -> DbError {
     let secs = started.elapsed().as_secs_f64();
     match reason {
-        Some("cancelled") => return DbError::new("cancelled", format!("Cancelled after {secs:.1} s.")),
+        Some("cancelled") => return DbError::new("cancelled", format!("Canceled after {secs:.1} s.")),
         Some(_) => return DbError::new("timeout", format!("Stopped after {:.1} s: the {} s time limit was reached.", secs, timeout_ms as f64 / 1000.0)),
         None => {}
     }
@@ -1618,7 +1618,7 @@ where
             Err(_) => {
                 drop(conn.detach());
                 reachable(p).await?;
-                return Health::of("unresponsive", Some(format!("No answer from the database for {} seconds.", STALL.as_secs())));
+                return Health::of("unresponsive", Some(format!("No answer from the database for {} s.", STALL.as_secs())));
             }
         };
         // Failed mid-ping: not known to be clean. A server that is gone is said at once; a connection the server closed
@@ -2166,7 +2166,7 @@ fn filter_sql(engine: &str, col: &crate::introspect::ColumnMeta, f: &Filter) -> 
                     match seg {
                         Value::Number(n) => jp.push_str(&format!("[{n}]")),
                         Value::String(k) => jp.push_str(&format!(".\"{}\"", k.replace('\\', "\\\\").replace('"', "\\\""))),
-                        _ => return Err(DbError::input("Invalid JSON path")),
+                        _ => return Err(DbError::input("Invalid JSON path.")),
                     }
                 }
                 (format!("JSON_UNQUOTE(JSON_EXTRACT({c}, {}))", lit(engine, &jp)), false)
@@ -2176,7 +2176,7 @@ fn filter_sql(engine: &str, col: &crate::introspect::ColumnMeta, f: &Filter) -> 
                     .map(|seg| match seg {
                         Value::Number(n) => Ok(n.to_string()),
                         Value::String(k) => Ok(format!("\"{}\"", k.replace('\\', "\\\\").replace('"', "\\\""))),
-                        _ => Err(DbError::input("Invalid JSON path")),
+                        _ => Err(DbError::input("Invalid JSON path.")),
                     })
                     .collect::<Res<_>>()?;
                 (format!("({c} #>> {})", lit(engine, &format!("{{{}}}", parts.join(",")))), false)
@@ -2193,7 +2193,7 @@ fn filter_sql(engine: &str, col: &crate::introspect::ColumnMeta, f: &Filter) -> 
         }
     };
     let lhs = if typed { target.clone() } else { as_text.clone() };
-    let need = || f.value.as_deref().ok_or_else(|| DbError::input(format!("The {} filter needs a value", f.op)));
+    let need = || f.value.as_deref().ok_or_else(|| DbError::input(format!("The {} filter needs a value.", f.op)));
     Ok(match f.op.as_str() {
         "is null" => format!("{target} IS NULL"),
         "is not null" => format!("{target} IS NOT NULL"),
@@ -2209,12 +2209,12 @@ fn filter_sql(engine: &str, col: &crate::introspect::ColumnMeta, f: &Filter) -> 
             if vs.is_empty() {
                 "FALSE".into()
             } else if vs.len() > 500 {
-                return Err(DbError::input("At most 500 values per IN filter"));
+                return Err(DbError::input("At most 500 values per IN filter."));
             } else {
                 format!("{lhs} IN ({})", vs.iter().map(|v| value(v)).collect::<Vec<_>>().join(", "))
             }
         }
-        other => return Err(DbError::input(format!("Unknown filter operator {other}"))),
+        other => return Err(DbError::input(format!("Unknown filter operator {other}."))),
     })
 }
 
@@ -2328,7 +2328,7 @@ pub async fn validate_where(sess: &Session, schema: &str, table: &str, cond: &st
     };
     let out = match tokio::time::timeout(Duration::from_secs(15), probe).await {
         Ok(r) => r.map_err(|e| in_condition(e, prefix.chars().count(), cond)),
-        Err(_) => Err(DbError::new("timeout", "The server did not answer within 15 seconds.")),
+        Err(_) => Err(DbError::new("timeout", "The server did not answer within 15 s.")),
     };
     history::log(sess, "validate", &sql, None, at, t0.elapsed().as_millis() as u64, out.as_ref().map(|_| (None, None)));
     out

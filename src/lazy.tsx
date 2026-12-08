@@ -32,7 +32,7 @@ export function Loading({ children }: { children: ReactNode }) {
   return (
     <Suspense
       fallback={
-        <div className="ws-skel" aria-busy="true" aria-label="Loading">
+        <div className="ws-skel" role="status" aria-busy="true" aria-label="Loading">
           <i className="ws-skel-bar" />
           <div className="ws-skel-grid">
             <i />

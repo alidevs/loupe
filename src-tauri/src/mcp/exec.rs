@@ -138,7 +138,7 @@ pub async fn export(sess: &Session, reg: &Registry, sql: &str, params: &[ParamIn
         }
         let guarded = out.guarded();
         let (rows, bytes) = out.finish()?;
-        std::fs::rename(&partial, &path).map_err(|e| DbError::input(format!("Could not finish the export: {e}")))?;
+        std::fs::rename(&partial, &path).map_err(|e| DbError::input(format!("Could not finish the export: {e}.")))?;
         Ok(Exported { path: path.clone(), rows, bytes, columns: e.columns, preview: s.preview, cut: s.cut.or(e.truncated.then_some("rows")), guarded })
     })();
     // On failure the unfinished file goes with `_unfinished`, as this returns.
@@ -155,7 +155,7 @@ pub async fn export(sess: &Session, reg: &Registry, sql: &str, params: &[ParamIn
 /// read (0600). Never through a link: the directory must be a real one, and the file must not exist yet.
 fn new_file(dir: &Path, path: &Path) -> Res<File> {
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    let fail = |e: std::io::Error| DbError::input(format!("Could not create the export in {}: {e}", dir.display()));
+    let fail = |e: std::io::Error| DbError::input(format!("Could not create the export in {}: {e}.", dir.display()));
     match std::fs::symlink_metadata(dir) {
         Ok(m) if !m.is_dir() => return Err(DbError::input(format!("{} is not a folder (it may be a link), so Loupe writes no export there.", dir.display()))),
         Ok(_) => std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(fail)?,
@@ -277,7 +277,7 @@ pub async fn write(cfg: &ConnConfig, sess: &Session, password: &str, reg: &Regis
             // A schema change commits by itself: one sent without an answer of the server's own may have been applied.
             let applied = |e: DbError| DbError {
                 kind: db::UNKNOWN,
-                message: format!("Outcome unknown: the statement was sent, but no answer of the server's own came back ({}). MySQL commits schema changes by themselves, so it may have been applied: check before running it again.", e.message),
+                message: format!("Outcome unknown: the statement was sent, but the server did not answer ({}). MySQL commits schema changes by itself, so it may have been applied. Check the schema before running anything again.", e.message),
                 ..e
             };
             let out = match out {

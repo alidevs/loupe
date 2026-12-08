@@ -198,7 +198,7 @@ pub async fn explore(sess: &Session, reg: &Registry, ask: &Ask, rid: &str, timeo
     }
     let cat = sess.catalog().await?;
     let t = cat.table(&ask.schema, &ask.table).ok_or_else(|| DbError::input(format!("{}.{} is not in the catalog. Refresh the connection.", ask.schema, ask.table)))?;
-    let c = t.columns.iter().find(|c| c.name == ask.column).ok_or_else(|| DbError::input(format!("{}.{} has no column {}", t.schema, t.name, ask.column)))?;
+    let c = t.columns.iter().find(|c| c.name == ask.column).ok_or_else(|| DbError::input(format!("{}.{} has no column {}.", t.schema, t.name, ask.column)))?;
     let p = plan(engine, t, c, ask.cond.as_deref().filter(|s| !s.trim().is_empty()), ask.sample)?;
     let t0 = Instant::now();
     let run = |sql: String| async move {

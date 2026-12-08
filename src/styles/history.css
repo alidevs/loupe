@@ -1,6 +1,7 @@
 /* Query history: a dense list beside a reading pane --------------------------- */
 .hv {
-  --hv-cols: 64px 150px 150px 66px 86px 10px minmax(0, 1fr);
+  /* The time column fits a 12-hour clock ("12:55:25 PM"): times follow the Mac's region format. */
+  --hv-cols: 86px 150px 150px 66px 86px 10px minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -243,6 +244,9 @@
 .hv-status.bad {
   color: var(--bad);
 }
+.hv-status.warn {
+  color: var(--warn);
+}
 .hv-acts {
   display: flex;
   gap: 6px;
@@ -296,7 +300,7 @@
 
 /* Script runs: one row per run, its statements in the reading pane. */
 .hv-runs {
-  grid-template-columns: 112px 150px 120px 66px 86px 10px minmax(0, 1fr);
+  grid-template-columns: 128px 150px 120px 66px 86px 10px minmax(0, 1fr);
 }
 .hv-summary {
   margin: 0;
@@ -349,10 +353,10 @@
 
 @media (max-width: 1300px) {
   .hv {
-    --hv-cols: 58px 120px 130px 10px minmax(0, 1fr);
+    --hv-cols: 80px 120px 130px 10px minmax(0, 1fr);
   }
   .hv-runs {
-    grid-template-columns: 100px 120px 110px 10px minmax(0, 1fr);
+    grid-template-columns: 120px 120px 110px 10px minmax(0, 1fr);
   }
   .hv-ms,
   .hv-n {

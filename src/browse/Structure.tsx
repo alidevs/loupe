@@ -25,7 +25,7 @@ export function Structure({ t }: { t: Table }) {
             <tr>
               <th>Name</th>
               <th>Type</th>
-              <th>Null</th>
+              <th>Nullable</th>
               <th>Default</th>
               <th>References</th>
             </tr>

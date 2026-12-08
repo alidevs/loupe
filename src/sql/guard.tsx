@@ -12,7 +12,7 @@ import { flush as flushQueries } from "../data/queries";
 import { onDiscardCheck, useLive } from "../data/live";
 import { queryName, queryTarget, scriptsRunning } from "../views/SqlView";
 import { useStore } from "../store";
-import { rowsLine, settle, useTx } from "./tx";
+import { NOT_CONFIRMED, rowsLine, settle, useTx } from "./tx";
 
 interface Ask {
   /** What the user asked for, as the sentence's subject: "Reconnecting Storefront". */
@@ -26,12 +26,15 @@ interface Ask {
 
 const useAsk = create<{ ask: Ask | null; busy: boolean }>(() => ({ ask: null, busy: false }));
 
+/** The verb that names what continues, from the first word of `doing`: "Quitting Loupe" gives "Roll Back and Quit". */
+const VERB: Record<string, string> = { Quitting: "Quit", Reconnecting: "Reconnect", Disconnecting: "Disconnect", Switching: "Switch", Closing: "Close", Deleting: "Delete" };
+
 /** Open transactions of these connections (all of them for null), by useTx key. */
 export const openOn = (conns: string[] | null) => Object.entries(useTx.getState().open).filter(([, p]) => !conns || conns.includes(p.connId)).map(([k]) => k);
 
 /**
  * Before `doing` ends the open transactions of `conns` (null: every connection): resolves true at once when there are
- * none, else asks. "Roll back and continue" rolls each back first and then resolves true; "Keep working" resolves false
+ * none, else asks. "Roll Back and …" (named for what continues) rolls each back first and then resolves true; "Cancel" resolves false
  * and nothing changes. A transaction of another connection is never touched.
  */
 export function confirmDiscard(conns: string[] | null, doing: string): Promise<boolean> {
@@ -94,11 +97,12 @@ export function DiscardGuard() {
       const p = useTx.getState().open[k];
       if (!p) continue;
       try {
-        await api.txRollback(p.txId);
-        settle({ txId: p.txId, connId: p.connId, outcome: "rolled back", reason: "user", message: "Rolled back." }, false);
+        const e = await api.txRollback(p.txId);
+        if (e) settle(e, true);
+        else settle({ txId: p.txId, connId: p.connId, outcome: "rolled back", reason: "user", message: "Rolled back." }, false);
       } catch {
         // The server could not be reached to say ROLLBACK. A transaction never committed ends with its connection: nothing was kept.
-        settle({ txId: p.txId, connId: p.connId, outcome: "rolled back", reason: "disconnected", message: "Could not reach the server to roll back; the transaction ends with its connection and nothing was committed." }, false);
+        settle({ txId: p.txId, connId: p.connId, outcome: "rolled back", reason: "disconnected", message: `Could not reach the server to roll back. ${NOT_CONFIRMED}` }, false);
       }
     }
     done(true);
@@ -134,16 +138,16 @@ export function DiscardGuard() {
           {ask.lost ? (
             <p className="dim">The connection to the server was lost. The server may already have rolled these changes back, so they may not be there to keep. Nothing is committed.</p>
           ) : (
-            <p className="dim">Nothing is committed. To keep the changes, choose Keep working and commit them in their query page.</p>
+            <p className="dim">Nothing is committed. To keep the changes, choose Cancel, then Commit in the transaction bar.</p>
           )}
         </div>
         <div className="cs-foot">
           <button ref={keep} className="btn" disabled={busy} onClick={() => done(false)}>
-            Keep working
+            Cancel
           </button>
           <button className="btn primary wm-go" disabled={busy} onClick={() => void rollBack()}>
             <ArrowCounterClockwise size={12} />
-            Roll back and continue
+            Roll Back and {VERB[ask.doing.split(" ", 1)[0]] ?? "Continue"}
           </button>
         </div>
       </div>

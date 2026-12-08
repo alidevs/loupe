@@ -1,6 +1,7 @@
-// The page strip: workspace tabs inside the active connection tab. Light on purpose, so it never competes with the
+// The page strip: the pages of the active connection tab. Light on purpose, so it never competes with the
 // connection tabs in the titlebar. Mechanics (park, swap, close) live in store.ts.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { plural } from "../lib/format";
 import { useShallow } from "zustand/react/shallow";
 import { CaretDown, ChartBar, ClockCounterClockwise, Code, Funnel, GitDiff, Graph, Plus, Pulse, Rows, X, Path } from "@phosphor-icons/react";
 import { openMenu } from "../ui/ContextMenu";
@@ -26,8 +27,8 @@ function describe(s: Pick<State, "pages" | "page" | "history" | "cursor" | "wher
     return { ws: l.ws, prefix: to ? `${to} · ` : "", name, tip: to ? `${name}\nRuns in ${to}` : name, filtered: false };
   }
   if (l.ws === "history") return { ws: l.ws, prefix: "", name: "History", tip: "Query history", filtered: false };
-  if (l.ws === "drift") return { ws: l.ws, prefix: "", name: "Schema drift", tip: "Compare two connections' schemas", filtered: false };
-  if (l.ws === "activity") return { ws: l.ws, prefix: "", name: "Activity", tip: "What the server is doing now", filtered: false };
+  if (l.ws === "drift") return { ws: l.ws, prefix: "", name: "Schema drift", tip: "Compare the schemas of two connections", filtered: false };
+  if (l.ws === "activity") return { ws: l.ws, prefix: "", name: "Sessions", tip: "What the server is doing now", filtered: false };
   if (l.ws === "dashboard") {
     const name = l.query ? (dashboardById(l.query)?.name ?? "Dashboard") : "Dashboards";
     return { ws: l.ws, prefix: "", name, tip: name, filtered: false };
@@ -116,7 +117,7 @@ export function PageStrip({ canAdd }: { canAdd: boolean }) {
       <div
         className={`pages-list${over.l ? " fade-l" : ""}${over.r ? " fade-r" : ""}`}
         role="tablist"
-        aria-label="Workspace tabs"
+        aria-label="Pages"
         ref={strip}
         // A mouse wheel scrolls the strip sideways; a trackpad already does.
         onWheel={(e) => {
@@ -137,7 +138,8 @@ export function PageStrip({ canAdd }: { canAdd: boolean }) {
               tabIndex={on ? 0 : -1}
               className={`pg ${on ? "on" : ""} ${tx ? "tx" : ""}`}
               data-page={p.id}
-              data-tip={tx ? `${d.tip}\nUncommitted changes: ${tx.statements} ${tx.statements === 1 ? "statement" : "statements"}` : d.tip}
+              data-tip={tx ? `${d.tip}\nUncommitted changes: ${plural(tx.statements, "statement")}` : d.tip}
+              aria-label={[`${d.prefix}${d.name}`, d.filtered && "filtered", tx && "uncommitted changes"].filter(Boolean).join(", ")}
               onPointerDown={(e) => {
                 if (e.button !== 0) return;
                 activatePage(p.id);
@@ -157,6 +159,8 @@ export function PageStrip({ canAdd }: { canAdd: boolean }) {
               onPointerUp={() => (drag.current = null)}
               onAuxClick={(e) => e.button === 1 && closePage(p.id)}
               onKeyDown={(e) => {
+                // Keys pressed in the page's own close button are the button's.
+                if (e.target !== e.currentTarget) return;
                 if (e.key === "ArrowRight" || e.key === "ArrowLeft") (e.preventDefault(), focusSibling(e.currentTarget, e.key === "ArrowRight" ? 1 : -1));
                 else if (e.key === "Enter" || e.key === " ") (e.preventDefault(), activatePage(p.id));
                 else if (e.key === "Delete" || e.key === "Backspace") (e.preventDefault(), closePage(p.id));
@@ -167,8 +171,8 @@ export function PageStrip({ canAdd }: { canAdd: boolean }) {
                 {d.prefix && <span className="pg-pre">{d.prefix}</span>}
                 {d.name}
               </span>
-              {d.filtered && <Funnel size={10} weight="fill" className="pg-flt" aria-label="filtered" />}
-              {tx && <i className="pg-tx" aria-label="uncommitted changes" />}
+              {d.filtered && <Funnel size={10} weight="fill" className="pg-flt" role="img" aria-label="Filtered" />}
+              {tx && <i className="pg-tx" role="img" aria-label="Uncommitted changes" />}
               <button className="pg-x" aria-label={`Close ${d.name}`} data-tip="Close  ⌘W" onPointerDown={(e) => e.stopPropagation()} onClick={() => closePage(p.id)}>
                 <X size={9} weight="bold" />
               </button>
@@ -191,20 +195,20 @@ export function PageStrip({ canAdd }: { canAdd: boolean }) {
           const p = pages.find((x) => x.id === closing);
           if (!at || !p) return null;
           const d = describe(s, p);
-          const why = closeWarning(pageLoc(s, p)!) ?? "";
-          const tx = why.includes("transaction");
+          const why = closeWarning(pageLoc(s, p)!);
+          const act = { transaction: "Roll Back and Close Page", script: "Cancel Script and Close Page", unsaved: "Discard and Close Page" }[why?.kind ?? "unsaved"];
           return (
             <Popover at={at.getBoundingClientRect()} onClose={() => set({ closing: null })} width={300}>
               <div className="head">Close “{d.name}”?</div>
               <div className="dim" style={{ padding: "0 10px 8px", fontSize: 12, lineHeight: 1.45 }}>
-                {why}
+                {why?.text}
               </div>
               <hr />
               <button className="item" onClick={() => closePage(closing, true)}>
-                <span className="grow">{tx ? "Roll back and continue" : "Close and discard"}</span>
+                <span className="grow">{act}</span>
               </button>
               <button className="item hot" autoFocus onClick={() => set({ closing: null })}>
-                <span className="grow">{tx ? "Keep working" : "Keep it open"}</span>
+                <span className="grow">Cancel</span>
               </button>
             </Popover>
           );

@@ -4,6 +4,7 @@
 // Direction is always source → target: "added" exists only in the source, "removed" only in the target.
 import type { Engine } from "../data/api";
 import { quoteIdent } from "../sql/dialect";
+import { plural } from "../lib/format";
 import type { ColumnSnap, Comparison, ConstraintKind, ConstraintSnap, EnumSnap, FkRef, IndexKey, IndexSnap, Item, SeqSnap, ViewSnap } from "./types";
 
 export type Risk = "none" | "structural" | "data" | "unknown";
@@ -44,7 +45,6 @@ export interface Summary {
 
 const ENGINE: Record<Engine, string> = { postgres: "PostgreSQL", mysql: "MySQL" };
 export const code = (s: string) => `\`${s.replace(/`/g, "")}\``;
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const list = (xs: string[]) => (xs.length < 3 ? xs.join(" and ") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
 const uniq = <T>(xs: T[]) => [...new Set(xs)];
 
@@ -265,9 +265,9 @@ function table(cx: Cx) {
       const kids = cmp.items.filter((i) => i.parent === it.id && i.status !== "same").length;
       cx.parts.push(mk({
         tag: "table-changed", label: "contents", level: "none", breaking: false,
-        headline: `${c} has the same properties in ${S} and ${T}; ${plural(kids, "thing")} inside it differ`,
-        what: `${c} itself matches in ${S} and ${T}. ${kids ? `${plural(kids, "column, index or constraint", "columns, indexes or constraints")} inside it differ; they are listed under it.` : "Only reference properties differ."}`,
-        why: `A table is only as in step as the things inside it: open the differences listed under it.`,
+        headline: `${c} has the same properties in ${S} and ${T}; ${plural(kids, "thing")} inside it ${kids === 1 ? "differs" : "differ"}`,
+        what: `${c} itself matches in ${S} and ${T}. ${kids ? `${plural(kids, "column, index or constraint", "columns, indexes or constraints")} inside it ${kids === 1 ? "differs and is" : "differ and are"} listed under it.` : "Only reference properties differ."}`,
+        why: `The differences are inside the table: open the ones listed under it.`,
         risk: `Nothing here changes by itself; the risk belongs to the differences inside the table.`,
       }));
     }
@@ -361,18 +361,18 @@ function column(cx: Cx) {
           tag: "notnull-tighten", label: "nullability", level: "data", breaking: true,
           headline: `${T} allows NULL in ${c}; ${S} does not`,
           what: `${c} is NOT NULL in ${S} but nullable in ${T}.`,
-          why: `Code written for ${S} can assume the column always has a value. ${T} still accepts NULL there, and rows that already hold NULL stop the NOT NULL rule from being added.`,
+          why: `Code written for ${S} can assume the column always has a value. ${T} still accepts NULL there, and rows that already hold NULL stop the NOT NULL constraint from being added.`,
           checks: [{ what: `Count the rows in ${T} that hold NULL`, sql: `SELECT count(*) FROM ${cx.tq} WHERE ${col} IS NULL;` }],
-          investigate: [`Look for code paths that can still write NULL: inserts that omit the column, imports, admin tools, older app versions.`, `If NULLs exist, decide what value they should hold (a default, or a value derived from other columns) before adding the rule.`],
+          investigate: [`Look for code paths that can still write NULL: inserts that omit the column, imports, admin tools, older app versions.`, `If NULLs exist, decide what value they should hold (a default, or a value derived from other columns) before adding the constraint.`],
           risk: `Adding NOT NULL fails if any row holds NULL, and the database scans the table to find out. Whether NULLs exist depends on ${T}'s data, which was not read.`,
         })
       : mk({
           tag: "notnull-loosen", label: "nullability", level: "structural", breaking: true,
           headline: `${S} allows NULL in ${c}; ${T} does not`,
           what: `${c} is nullable in ${S} but NOT NULL in ${T}.`,
-          why: `Code written for ${S} may store NULL here; ${T} rejects such a write with a NOT NULL violation. Dropping the rule is quick and cannot fail on existing rows.`,
-          investigate: [`Check whether the code deployed to ${T} can write NULL here (optional form fields, partial imports).`, `Confirm the NOT NULL rule in ${T} is intended: sometimes it is added by hand during an incident.`],
-          risk: `Known from the schema: a NULL written to this column fails in ${T}. Removing the rule cannot fail on existing data.`,
+          why: `Code written for ${S} may store NULL here; ${T} rejects such a write with a NOT NULL violation. Dropping the constraint is quick and cannot fail on existing rows.`,
+          investigate: [`Check whether the code deployed to ${T} can write NULL here (optional form fields, partial imports).`, `Confirm the NOT NULL constraint in ${T} is intended: sometimes it is added by hand during an incident.`],
+          risk: `Known from the schema: a NULL written to this column fails in ${T}. Removing the constraint cannot fail on existing data.`,
         }));
   }
   if (changed(it, "Type").length) {
@@ -490,7 +490,7 @@ function column(cx: Cx) {
       headline: `${c} has different attributes in ${S} and ${T}`,
       what: `${gain.length ? `${S} adds ${list(gain.map(code))}. ` : ""}${lose.length ? `${T} adds ${list(lose.map(code))}.` : ""}`.trim(),
       why: `\`auto_increment\` numbers new rows by itself; \`on update CURRENT_TIMESTAMP\` rewrites the column on every update; \`INVISIBLE\` hides the column from \`SELECT *\` and from inserts that do not name it. Code that relies on one behaves differently where it is missing.`,
-      investigate: [`Check whether the code relies on the behaviour of each attribute that differs.`],
+      investigate: [`Check whether the code relies on the behavior of each attribute that differs.`],
       risk: `Known from the schema: the attribute decides how inserts and updates treat this column, so code behaves differently in each environment.`,
     }));
   }
@@ -666,10 +666,10 @@ function constraint(cx: Cx) {
           tag: "unique-added", label: "uniqueness", level: "data", breaking: true,
           headline: head(`requires ${code(cols(x))} to be unique on ${on}`),
           what: `${S} has ${describe(x)}; ${T} has none.`,
-          why: `A unique rule rejects a write that repeats a value, and code can use it to look rows up or to insert-or-update. If ${T} already holds duplicates, adding it fails.`,
+          why: `A unique constraint rejects a write that repeats a value, and code can use it to look rows up or to insert-or-update. If ${T} already holds duplicates, adding it fails.`,
           checks: [dupCheck(cx, x.columns.map((c) => ({ expr: c, column: true, desc: false, nullsFirst: null, prefix: null, opclass: null, collation: null })), { nulls: x.nullsNotDistinct, where: null })],
           investigate: [`If duplicates exist, decide how to resolve them (merge, correct or delete): that is a data decision only you can make.`],
-          risk: `Data-dependent: adding a unique rule fails if ${T} has duplicates in these columns. ${T}'s rows are not read.`,
+          risk: `Data-dependent: adding a unique constraint fails if ${T} has duplicates in these columns. ${T}'s rows are not read.`,
         });
       case "foreign key": {
         const r = x.references!;
@@ -686,11 +686,11 @@ function constraint(cx: Cx) {
       case "check":
         return mk({
           tag: "check-added", label: "check", level: "data", breaking: true,
-          headline: head(`has a CHECK rule on ${on}`),
+          headline: head(`has a CHECK constraint on ${on}`),
           what: `${S} has ${describe(x)}; ${T} has none.`,
-          why: `A CHECK rule rejects rows that break a condition, so writes that ${T} accepts today can be refused. Existing rows that break it stop it from being added unless it is added without validating them.`,
-          checks: x.check ? [{ what: `Count the rows in ${T} that break the rule`, sql: `SELECT count(*) FROM ${cx.tq} WHERE NOT (${x.check});` }] : [],
-          investigate: [`Look at the rows that break it and decide whether they are errors to fix or the rule is too strict.`],
+          why: `A CHECK constraint rejects rows that break a condition, so writes that ${T} accepts today can be refused. Existing rows that break it stop it from being added unless it is added without validating them.`,
+          checks: x.check ? [{ what: `Count the rows in ${T} that break the constraint`, sql: `SELECT count(*) FROM ${cx.tq} WHERE NOT (${x.check});` }] : [],
+          investigate: [`Look at the rows that break it and decide whether they are errors to fix or the constraint is too strict.`],
           risk: `Data-dependent: rows in ${T} that break the condition make adding it fail, or leave it unverified for old rows. ${T}'s rows are not read.`,
         });
       default:
@@ -709,9 +709,9 @@ function constraint(cx: Cx) {
       tag, label: x.kind, level: "structural", breaking: true,
       headline: `${T} has ${KIND[x.kind]} on ${on}; ${S} does not`,
       what: `${T} has ${describe(x)}; ${S} has none.`,
-      why: `Writes that ${S} accepts can be refused by ${T}. Making ${T} match ${S} would drop the rule and the protection it gives${x.kind === "foreign key" ? ", so orphan rows could appear" : x.kind === "unique" || x.kind === "primary key" ? ", so duplicates could appear" : ""}.`,
+      why: `Writes that ${S} accepts can be refused by ${T}. Making ${T} match ${S} would drop the constraint and the protection it gives${x.kind === "foreign key" ? ", so orphan rows could appear" : x.kind === "unique" || x.kind === "primary key" ? ", so duplicates could appear" : ""}.`,
       investigate: [`Find out who added it and why: ${code(x.definition)}`, `Check whether the application depends on it (for example an insert-or-update that names this key).`],
-      risk: `Known from the schema: a write that breaks the rule fails in ${T}. Removing the rule cannot fail on existing data, but the protection is gone.`,
+      risk: `Known from the schema: a write that breaks the constraint fails in ${T}. Removing the constraint cannot fail on existing data, but the protection is gone.`,
     });
   };
   if (it.status === "added" && s) return void cx.parts.push(added(s));
@@ -733,7 +733,7 @@ function constraint(cx: Cx) {
       tag: "constraint-changed", label: "kind", level: "data", breaking: true,
       headline: `${code(s.name)} is ${KIND[s.kind]} in ${S} but ${KIND[t.kind]} in ${T}`,
       what: `${code(s.name)} on ${on} is ${KIND[s.kind]} in ${S} and ${KIND[t.kind]} in ${T}.`,
-      why: `These rules protect different things, so the same name means different guarantees in each environment.`,
+      why: `These constraints protect different things, so the same name means different guarantees in each environment.`,
       risk: `Data-dependent. No SQL is generated for this change: review it by hand.`,
     }));
   }
@@ -766,9 +766,9 @@ function constraint(cx: Cx) {
     for (const p of ["Columns", "Nulls not distinct"]) cx.done.add(p);
     cx.parts.push(mk({
       tag: "unique-added", label: "uniqueness", level: "data", breaking: true,
-      headline: `The unique rule ${code(s.name)} on ${on} differs between ${S} and ${T}`,
+      headline: `The unique constraint ${code(s.name)} on ${on} differs between ${S} and ${T}`,
       what: `${cols(s) === cols(t) ? `It covers ${code(cols(s))} on both sides` : `It covers ${code(cols(s))} in ${S} and ${code(cols(t))} in ${T}`}${s.nullsNotDistinct !== t.nullsNotDistinct ? `; NULLS NOT DISTINCT is ${s.nullsNotDistinct ? "on" : "off"} in ${S} and ${t.nullsNotDistinct ? "on" : "off"} in ${T}` : ""}.`,
-      why: `${cols(s) !== cols(t) ? `The rule rejects repeats of different columns on each side` : `With NULLS NOT DISTINCT, two rows holding NULL count as repeats and the second is rejected; without it, any number of NULLs is allowed`}, so values that are fine today can collide under the other definition. It is rebuilt rather than altered.`,
+      why: `${cols(s) !== cols(t) ? `The constraint rejects repeats of different columns on each side` : `With NULLS NOT DISTINCT, two rows holding NULL count as repeats and the second is rejected; without it, any number of NULLs is allowed`}, so values that are fine today can collide under the other definition. It is rebuilt rather than altered.`,
       checks: [dupCheck(cx, s.columns.map((c) => ({ expr: c, column: true, desc: false, nullsFirst: null, prefix: null, opclass: null, collation: null })), { nulls: s.nullsNotDistinct, where: null })],
       investigate: [`If duplicates exist, decide how to resolve them first.`],
       risk: `Data-dependent: rebuilding fails if ${T} holds rows that collide under the new definition.`,
@@ -788,9 +788,9 @@ function constraint(cx: Cx) {
           ? `A constraint that is not enforced is recorded but never checked, so rows can break it without an error.`
           : r.prop === "Check"
             ? `Rows that pass one expression can fail the other, so the same write can succeed in one environment and fail in the other. The comparison uses the text the catalog prints.`
-            : `This changes when the rule is checked or what counts as a duplicate, so the same write can behave differently in each environment.`,
+            : `This changes when the constraint is checked or what counts as a duplicate, so the same write can behave differently in each environment.`,
       investigate: [`Compare the two definitions: ${code(s.definition)} in ${S} and ${code(t.definition)} in ${T}.`],
-      risk: bad ? `Data-dependent: verifying or enforcing the rule fails if existing rows in ${T} break it.` : `Data-dependent: a stricter rule refuses writes the other environment accepts.`,
+      risk: bad ? `Data-dependent: verifying or enforcing the constraint fails if existing rows in ${T} break it.` : `Data-dependent: a stricter constraint refuses writes the other environment accepts.`,
     }));
   }
 }
@@ -976,7 +976,7 @@ export function analyze(it: Item, cmp: Comparison): Part[] {
       tag: "uncertain", label: "unclear", level: "unknown", breaking: false,
       headline: `Cannot tell whether ${code(subject)} differs between ${cx.S} and ${cx.T}`,
       what: `It could not be established whether ${code(subject)} is the same in ${cx.S} and ${cx.T}.${it.notes.length ? ` ${it.notes.join(" ")}` : ""}${unc.length ? ` Unsure about ${list(unc.map((r) => r.prop.toLowerCase()))}.` : ""}`,
-      why: `Either a real difference is hidden (an object or definition this connection may not read), or the two sides are written differently but may mean the same. It is counted neither as a difference nor as a match.`,
+      why: `Either a real difference is hidden (an object or definition this account may not read), or the two sides are written differently but may mean the same. It is counted neither as a difference nor as a match.`,
       investigate: [`Compare the two definitions in the detail view by eye.`, `If something is hidden, ask a user with wider privileges (the owner of the schema, or one who may read definitions) to check.`],
       risk: `Unknown whether this matters.`,
     }));
@@ -1059,37 +1059,39 @@ interface Group {
   rank: number;
   confidence: Confidence;
   noun: string;
+  /** The noun's plural, when it is not the noun and "s". */
+  many?: string;
   /** What is true of the group (after "3 columns: "). */
-  pred: (S: string, T: string) => string;
+  pred: (S: string, T: string, n: number) => string;
   detail: (S: string, T: string) => string;
   /** The finding rests on an object being absent, which a partial comparison cannot prove. */
   absence?: boolean;
 }
 
 const G: Partial<Record<Tag, Group>> = {
-  pk: { category: "manual", rank: 9, confidence: "high", noun: "primary key", pred: (S, T) => `differ between ${S} and ${T}`, detail: (S, T) => `A primary key decides which rows are the same row, and other tables, tools and upserts rely on it. Check ${T}'s rows for NULLs and duplicates before adding or changing one.` },
+  pk: { category: "manual", rank: 9, confidence: "high", noun: "primary key", pred: (S, T, n) => `${n === 1 ? "differs" : "differ"} between ${S} and ${T}`, detail: (S, T) => `A primary key decides which rows are the same row, and other tables, tools and upserts rely on it. Check ${T}'s rows for NULLs and duplicates before adding or changing one.` },
   "notnull-tighten": { category: "breaking", rank: 10, confidence: "high", noun: "column", pred: (S, T) => `NOT NULL in ${S}, nullable in ${T}`, detail: (S, T) => `Adding NOT NULL to ${T} fails if any existing row holds NULL. Count the NULLs first, and check which code can still write them.` },
-  "unique-added": { category: "constraint", rank: 11, confidence: "high", noun: "uniqueness rule", pred: (S, T) => `required by ${S}, missing or different in ${T}`, detail: (S, T) => `Creating a uniqueness rule fails if ${T} already holds duplicates in those columns. Look for duplicates before anything is created.` },
+  "unique-added": { category: "constraint", rank: 11, confidence: "high", noun: "unique constraint", pred: (S, T) => `required by ${S}, missing or different in ${T}`, detail: (S, T) => `Creating a unique constraint fails if ${T} already holds duplicates in those columns. Look for duplicates before anything is created.` },
   "type-narrow": { category: "breaking", rank: 12, confidence: "high", noun: "column", pred: (S, T) => `narrower type in ${S} than in ${T}`, detail: (S, T) => `Shrinking a type in ${T} fails, or loses data, if stored values do not fit. Check the largest values stored.` },
   "enum-changed": { category: "manual", rank: 13, confidence: "high", noun: "enum difference", pred: (S, T) => `values or types differ between ${S} and ${T}`, detail: () => `Removing or reordering enum values needs a new type and a conversion of every column that uses it. Check which rows hold values that differ.` },
   "type-other": { category: "breaking", rank: 14, confidence: "high", noun: "column", pred: (S, T) => `different type in ${S} and ${T}`, detail: (S, T) => `A different type can change comparisons, sorting and what the application receives, and ${T}'s values may not all convert. Try the conversion on a copy.` },
   "fk-added": { category: "foreign-key", rank: 15, confidence: "high", noun: "foreign key", pred: (S, T) => `only in ${S}`, detail: (S, T) => `Adding a foreign key fails if ${T} has orphan rows (a value with no parent). Run the orphan check for each before anything is created.` },
   "fk-changed": { category: "foreign-key", rank: 16, confidence: "high", noun: "foreign key", pred: (S, T) => `defined differently in ${S} and ${T}`, detail: () => `A different ON DELETE or ON UPDATE action changes what deleting or changing a parent row does, and a cascade can remove many rows. Check how the code deletes parents.` },
-  "check-added": { category: "constraint", rank: 17, confidence: "high", noun: "CHECK rule", pred: (S, T) => `only in ${S}`, detail: (S, T) => `Adding a CHECK rule fails if rows in ${T} break it. Count the violating rows first.` },
+  "check-added": { category: "constraint", rank: 17, confidence: "high", noun: "CHECK constraint", pred: (S, T) => `only in ${S}`, detail: (S, T) => `Adding a CHECK constraint fails if rows in ${T} break it. Count the violating rows first.` },
   identity: { category: "manual", rank: 18, confidence: "high", noun: "column", pred: (S, T) => `identity differs between ${S} and ${T}`, detail: () => `The counter of an identity column has to stay above the ids already stored. Review each by hand.` },
   generated: { category: "manual", rank: 19, confidence: "high", noun: "column", pred: (S, T) => `computed differently in ${S} and ${T}`, detail: () => `Switching a column between generated and plain, or changing its expression, usually means recreating it. Review each by hand.` },
   collation: { category: "manual", rank: 20, confidence: "high", noun: "column", pred: (S, T) => `different collation or character set in ${S} and ${T}`, detail: () => `Collation decides how text compares and which values a unique index sees as duplicates. Review each by hand.` },
   "table-missing": { category: "breaking", rank: 21, confidence: "high", noun: "table", pred: (S, T) => `in ${S}, missing from ${T}`, detail: (S, T) => `Code that uses these tables fails in ${T} until they exist. Creating a table does not touch existing data.`, absence: true },
   "column-missing": { category: "breaking", rank: 22, confidence: "high", noun: "column", pred: (S, T) => `in ${S}, missing from ${T}`, detail: (S, T) => `Code that uses these columns fails in ${T} until they exist. A NOT NULL column without a default also needs a value for every existing row.`, absence: true },
-  "notnull-loosen": { category: "breaking", rank: 23, confidence: "high", noun: "column", pred: (S, T) => `nullable in ${S}, NOT NULL in ${T}`, detail: (S, T) => `Code written for ${S} may store NULL where ${T} refuses it. Dropping the rule is quick and cannot fail on existing rows.` },
+  "notnull-loosen": { category: "breaking", rank: 23, confidence: "high", noun: "column", pred: (S, T) => `nullable in ${S}, NOT NULL in ${T}`, detail: (S, T) => `Code written for ${S} may store NULL where ${T} refuses it. Dropping the constraint is quick and cannot fail on existing rows.` },
   "enum-append": { category: "breaking", rank: 24, confidence: "high", noun: "enum difference", pred: (S, T) => `${S} has more values or types than ${T}`, detail: (S, T) => `Code written for ${S} may write values that ${T} does not know. Adding values does not touch existing rows.`, absence: true },
   "view-missing": { category: "breaking", rank: 25, confidence: "high", noun: "view", pred: (S, T) => `in ${S}, missing from ${T}`, detail: (S, T) => `Code that reads these fails in ${T} until they exist, and each needs every table and column it uses to exist in ${T}.`, absence: true },
   "sequence-missing": { category: "breaking", rank: 26, confidence: "high", noun: "sequence", pred: (S, T) => `in ${S}, missing from ${T}`, detail: (S, T) => `Defaults and code that take numbers from them fail in ${T} until they exist.`, absence: true },
   "view-changed": { category: "breaking", rank: 27, confidence: "medium", noun: "view", pred: (S, T) => `defined differently in ${S} and ${T}`, detail: () => `Code reading these views gets different columns or rows. The comparison uses printed text, so a reformatted but equivalent query also shows up: read both definitions.` },
-  "unique-extra": { category: "constraint", rank: 30, confidence: "high", noun: "uniqueness rule", pred: (S, T) => `only in ${T}`, detail: (S, T) => `${T} refuses writes that repeat a value; ${S} accepts them. Check whether the application depends on the rule.`, absence: true },
+  "unique-extra": { category: "constraint", rank: 30, confidence: "high", noun: "unique constraint", pred: (S, T) => `only in ${T}`, detail: (S, T) => `${T} refuses writes that repeat a value; ${S} accepts them. Check whether the application depends on the constraint.`, absence: true },
   "fk-extra": { category: "foreign-key", rank: 31, confidence: "high", noun: "foreign key", pred: (S, T) => `only in ${T}`, detail: (S, T) => `${T} refuses rows with no parent that ${S} accepts. Making ${T} match would drop the protection.`, absence: true },
-  "check-extra": { category: "constraint", rank: 32, confidence: "high", noun: "CHECK rule", pred: (S, T) => `only in ${T}`, detail: (S, T) => `${T} refuses rows that ${S} accepts. Check why the rule exists before removing it.`, absence: true },
-  "constraint-changed": { category: "constraint", rank: 33, confidence: "high", noun: "constraint", pred: (S, T) => `differs between ${S} and ${T}`, detail: (S, T) => `The same write can succeed in one environment and fail in the other. Compare the definitions.` },
+  "check-extra": { category: "constraint", rank: 32, confidence: "high", noun: "CHECK constraint", pred: (S, T) => `only in ${T}`, detail: (S, T) => `${T} refuses rows that ${S} accepts. Check why the constraint exists before removing it.`, absence: true },
+  "constraint-changed": { category: "constraint", rank: 33, confidence: "high", noun: "constraint", pred: (S, T, n) => `${n === 1 ? "differs" : "differ"} between ${S} and ${T}`, detail: (S, T) => `The same write can succeed in one environment and fail in the other. Compare the definitions.` },
   default: { category: "breaking", rank: 40, confidence: "high", noun: "column", pred: (S, T) => `default differs between ${S} and ${T}`, detail: () => `Inserts that leave the column out get different values in each environment. Existing rows are not changed.` },
   attributes: { category: "breaking", rank: 41, confidence: "high", noun: "column", pred: (S, T) => `attributes differ between ${S} and ${T}`, detail: () => `Auto-increment, update triggers and invisibility change how inserts and updates treat the column.` },
   "type-widen": { category: "breaking", rank: 42, confidence: "high", noun: "column", pred: (S, T) => `wider type in ${S} than in ${T}`, detail: () => `Widening keeps every stored value valid and is usually straightforward. Some widenings rewrite the table under a lock.` },
@@ -1099,15 +1101,15 @@ const G: Partial<Record<Tag, Group>> = {
   "view-extra": { category: "destructive", rank: 52, confidence: "high", noun: "view", pred: (S, T) => `only in ${T}`, detail: (S, T) => `Reports or jobs in ${T} may still read these. Search for uses before any are dropped.`, absence: true },
   "sequence-extra": { category: "destructive", rank: 53, confidence: "high", noun: "sequence", pred: (S, T) => `only in ${T}`, detail: (S, T) => `Column defaults in ${T} may still take numbers from these.`, absence: true },
   "sequence-changed": { category: "breaking", rank: 54, confidence: "high", noun: "sequence", pred: (S, T) => `set up differently in ${S} and ${T}`, detail: () => `Sequence settings decide which numbers new rows get and when the numbers run out. The current value is not compared.` },
-  "index-changed": { category: "index", rank: 60, confidence: "medium", noun: "index", pred: (S, T) => `defined differently in ${S} and ${T}`, detail: () => `A differently defined index serves different queries. Compare it with the queries that use it.` },
-  "index-missing": { category: "index", rank: 61, confidence: "medium", noun: "index", pred: (S, T) => `in ${S}, missing from ${T}`, detail: (S, T) => `An index helps queries that filter, join or sort on its columns. Whether these help in ${T} depends on the queries, the table sizes and how varied the values are.`, absence: true },
-  "index-extra": { category: "index", rank: 62, confidence: "medium", noun: "index", pred: (S, T) => `only in ${T}`, detail: (S, T) => `Extra indexes cost space and slow writes, but ${T}'s queries may depend on them. Check their usage before removing any.`, absence: true },
-  "index-visibility": { category: "index", rank: 63, confidence: "medium", noun: "index", pred: (S, T) => `visibility differs between ${S} and ${T}`, detail: () => `An invisible index is maintained but ignored by the optimizer.` },
+  "index-changed": { category: "index", rank: 60, confidence: "medium", noun: "index", many: "indexes", pred: (S, T) => `defined differently in ${S} and ${T}`, detail: () => `A differently defined index serves different queries. Compare it with the queries that use it.` },
+  "index-missing": { category: "index", rank: 61, confidence: "medium", noun: "index", many: "indexes", pred: (S, T) => `in ${S}, missing from ${T}`, detail: (S, T) => `An index helps queries that filter, join or sort on its columns. Whether these help in ${T} depends on the queries, the table sizes and how varied the values are.`, absence: true },
+  "index-extra": { category: "index", rank: 62, confidence: "medium", noun: "index", many: "indexes", pred: (S, T) => `only in ${T}`, detail: (S, T) => `Extra indexes cost space and slow writes, but ${T}'s queries may depend on them. Check their usage before removing any.`, absence: true },
+  "index-visibility": { category: "index", rank: 63, confidence: "medium", noun: "index", many: "indexes", pred: (S, T) => `visibility differs between ${S} and ${T}`, detail: () => `An invisible index is maintained but ignored by the optimizer.` },
   schema: { category: "breaking", rank: 64, confidence: "high", noun: "schema difference", pred: (S, T) => `between ${S} and ${T}`, detail: () => `Schema-level differences affect objects created from now on, or everything inside the schema.` },
-  uncertain: { category: "manual", rank: 80, confidence: "low", noun: "difference", pred: () => `Cannot tell whether they differ`, detail: (S, T) => `Either something is hidden from this connection, or the two sides are written differently but may mean the same. They are not counted as differences.` },
+  uncertain: { category: "manual", rank: 80, confidence: "low", noun: "difference", pred: (S, T, n) => (n === 1 ? "cannot tell whether it differs" : "cannot tell whether they differ"), detail: (S, T) => `Either something is hidden from this account, or the two sides are written differently but may mean the same. They are not counted as differences.` },
 };
 
-const PARTIAL = ` This comparison is partial, so an object reported as missing may exist but be hidden from this connection.`;
+const PARTIAL = ` This comparison is partial, so an object reported as missing may exist but be hidden from this account.`;
 
 export function findings(cmp: Comparison): Finding[] {
   const S = sideName(cmp, "source");
@@ -1133,7 +1135,7 @@ export function findings(cmp: Comparison): Finding[] {
       def.rank,
       {
         key: tag,
-        title: single ? g.parts[0].headline : `${plural(n, def.noun)}: ${def.pred(S, T)}`,
+        title: single ? g.parts[0].headline : `${plural(n, def.noun, def.many)}: ${def.pred(S, T, n)}`,
         detail: `${single ? g.parts[0].why : def.detail(S, T)}${!cmp.complete && def.absence ? PARTIAL : ""}`,
         confidence: !cmp.complete && def.absence && def.confidence === "high" ? "medium" : def.confidence,
         risk: worst(g.parts.map((p) => p.level)),
@@ -1144,7 +1146,7 @@ export function findings(cmp: Comparison): Finding[] {
   }
   if (compat.size) {
     const notes = uniq([...compat.values()].flat());
-    ranked.push([70, { key: "compat", title: `${plural(compat.size, "difference")} use${compat.size === 1 ? "s" : ""} features ${T}'s version may not support`, detail: notes.slice(0, 3).join(" ") + (notes.length > 3 ? ` (and ${notes.length - 3} more in the details.)` : ""), confidence: "high", risk: "structural", items: [...compat.keys()], category: "compatibility" }]);
+    ranked.push([70, { key: "compat", title: `${plural(compat.size, "difference")} use${compat.size === 1 ? "s" : ""} features ${T}'s version may not support`, detail: notes.slice(0, 3).join(" ") + (notes.length > 3 ? ` ${notes.length - 3} more ${notes.length - 3 === 1 ? "is" : "are"} listed in the details.` : ""), confidence: "high", risk: "structural", items: [...compat.keys()], category: "compatibility" }]);
   }
   const [sv, tv] = [cmp.source.version, cmp.target.version];
   const series = cmp.target.engine === "postgres" ? 1 : 2;
@@ -1167,7 +1169,7 @@ export function findings(cmp: Comparison): Finding[] {
     out.unshift({
       key: "visibility",
       title: `This comparison is partial${hidden.length ? `: not everything in ${plural(hidden.length, "schema")} was visible` : ""}`,
-      detail: `${hidden.length ? `${hidden.map((h) => h.replace(/\.$/, "")).join("; ")}. ` : ""}Objects that are hidden from this connection do not appear here, so an object reported as missing may exist, and differences inside hidden objects are not shown. Read the findings below with that in mind.`,
+      detail: `${hidden.length ? `${hidden.map((h) => h.replace(/\.$/, "")).join("; ")}. ` : ""}Objects that are hidden from this account do not appear here, so an object reported as missing may exist, and differences inside hidden objects are not shown. Read the findings below with that in mind.`,
       confidence: "low", risk: "unknown",
       items: cmp.items.filter((i) => i.kind === "schema").map((i) => i.id),
       category: "visibility",

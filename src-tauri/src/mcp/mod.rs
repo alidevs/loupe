@@ -200,9 +200,9 @@ pub fn authorize(perm: Permission, cfg: &ConnConfig, class: guard::Class) -> Res
     match class {
         _ if !a.reads => Err(format!("Permission denied: {name} is not available to agents.")),
         guard::Class::Read => Ok(()),
-        _ if perm != Permission::Write => Err(format!("Permission denied: {name} is read-only for agents. Its owner can allow writes in Loupe → Settings → AI Access.")),
-        guard::Class::Write if !a.writes => Err(format!("Permission denied: {name} is a Production connection without “Let coding agents write here”.")),
-        guard::Class::Schema if !a.schema => Err(format!("Permission denied: schema changes are not available to agents on Production ({name}).")),
+        _ if perm != Permission::Write => Err(format!("Permission denied: {name} is read-only for agents. The user can allow writes in Loupe → Settings → AI Access, or run the statement themselves: send it with open_in_loupe.")),
+        guard::Class::Write if !a.writes => Err(format!("Permission denied: {name} is a Production connection without “Let coding agents write here”. The user can turn it on in the connection's settings, then grant Read & write in Settings → AI Access.")),
+        guard::Class::Schema if !a.schema => Err(format!("Permission denied: schema changes are not available to agents on Production ({name}). To have the user run it, send it with open_in_loupe.")),
         _ => Ok(()),
     }
 }
@@ -223,12 +223,12 @@ fn load(dir: &Path) -> Policy {
 }
 
 fn store(dir: &Path, p: &Policy) -> Res<()> {
-    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Cannot create {}: {e}", dir.display())))?;
+    std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Could not create {}: {e}.", dir.display())))?;
     let tmp = dir.join(format!("mcp.{}.tmp", uuid::Uuid::new_v4().simple()));
     let json = serde_json::to_string_pretty(p).expect("policy serializes");
     std::fs::write(&tmp, json).and_then(|_| std::fs::rename(&tmp, file(dir))).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
-        DbError::input(format!("Cannot save mcp.json: {e}"))
+        DbError::input(format!("Could not save mcp.json: {e}."))
     })
 }
 
@@ -337,7 +337,7 @@ pub fn label(kind: &str) -> &'static str {
         "claude-code" => "Claude Code",
         "opencode" => "OpenCode",
         "omp" => "OMP",
-        _ => "Unknown client",
+        _ => "Unknown agent",
     }
 }
 
@@ -451,19 +451,19 @@ impl Mcp {
     }
     /// Ask Loupe's window something only it can do: `event` names its listener, which answers with dash_agent_reply.
     async fn ask_window(&self, event: &str, op: &str, payload: serde_json::Value) -> Result<serde_json::Value, String> {
-        let h = self.handle.get().ok_or("Loupe is starting.")?;
+        let h = self.handle.get().ok_or("Loupe is still starting. Try again in a few seconds.")?;
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.ui.lock().unwrap().insert(id.clone(), tx);
         if let Err(e) = h.emit(event, serde_json::json!({ "id": id, "op": op, "payload": payload })) {
             self.ui.lock().unwrap().remove(&id);
-            return Err(format!("Loupe's window could not be reached: {e}"));
+            return Err(format!("Could not reach Loupe's window: {e}."));
         }
         let out = tokio::time::timeout(std::time::Duration::from_secs(15), rx).await;
         self.ui.lock().unwrap().remove(&id);
         match out {
             Ok(Ok(r)) => r,
-            _ => Err("Loupe's window did not answer. Make sure the Loupe window is open, then try again.".into()),
+            _ => Err("Loupe's window did not answer. Ask the user to open Loupe, then try again.".into()),
         }
     }
     /// A change made in Settings: saved as the new grants (Keychain, never above Read-only) and the new file. Starts
@@ -527,7 +527,7 @@ impl Mcp {
         };
         let reset = |why: &str| {
             eprintln!("Loupe MCP: {why}; AI access stays off.");
-            *self.notice.lock().unwrap() = Some("AI access was turned off because its stored permissions were changed outside Loupe or could not be read. Turn it on and choose the connections again.".into());
+            *self.notice.lock().unwrap() = Some("Loupe MCP was turned off because its stored permissions were changed outside Loupe or could not be read. If you did not change them, another program may have. Turn Loupe MCP on and choose the connections again.".into());
             Grants::default()
         };
         let g = match read {
@@ -536,7 +536,7 @@ impl Mcp {
             // launch): adopting the file could turn on what was turned off, and bringing the file down would lose them.
             Ok(None) if !crate::identity::may_adopt_grants() => {
                 eprintln!("Loupe MCP: the earlier version's grants are not carried across yet; AI access stays off.");
-                *self.notice.lock().unwrap() = Some("AI access is off until Loupe can read the permissions it carried over from the earlier version (the keychain may have been locked). Open Loupe again with the keychain unlocked; if it stays off, turn it on here.".into());
+                *self.notice.lock().unwrap() = Some("Loupe MCP is off until Loupe can read the permissions it carried over from the earlier version (the Keychain may have been locked). Quit Loupe, unlock the Keychain, and open Loupe again. If Loupe MCP stays off, turn it on in Settings → AI Access.".into());
                 *self.grants.lock().unwrap() = Some(Grants::default());
                 self.pending.store(true, std::sync::atomic::Ordering::SeqCst);
                 return false;
@@ -831,7 +831,8 @@ pub async fn mcp_set_permission(h: tauri::AppHandle, id: String, permission: Per
         return Err(DbError::input("Agents cannot write to this Production connection. Turn on “Let coding agents write here” in its connection settings first."));
     }
     if permission == Permission::Write && m.policy().permission(&id) != Permission::Write {
-        let reason = format!("allow coding agents to change data in “{}” until Loupe quits", cfg.name);
+        // A verb phrase: macOS shows it after its own lead-in. It names what the grant allows (see allowed()): data and schema, but never schema on Production.
+        let reason = if cfg.environment.as_deref() == Some("production") { format!("allow coding agents to change data in the Production connection “{}” until Loupe quits", cfg.name) } else { format!("allow coding agents to change data and schema in “{}” until Loupe quits", cfg.name) };
         tauri::async_runtime::spawn_blocking(move || auth::confirm(&reason)).await.map_err(|e| DbError::input(e.to_string()))?.map_err(|e| DbError::input(format!("Read & write was not allowed: {e}")))?;
         m.session_writes.lock().unwrap().insert(id.clone());
     }
@@ -991,17 +992,20 @@ pub async fn mcp_cancel(h: tauri::AppHandle, id: String) -> bool {
     mcp(&h).cancel_running(|k, _| k == id) > 0
 }
 
+/// Said when the activity store could not be opened at launch: agents are still served, and record() skips a missing store, so nothing is recorded.
+const ACTIVITY_CLOSED: &str = "AI Activity could not be opened, so agent operations are not being recorded. Quit and reopen Loupe. Until then, turn Loupe MCP off if you need every operation recorded.";
+
 #[tauri::command]
 pub async fn mcp_activity(h: tauri::AppHandle, query: audit::Query) -> Res<Vec<audit::Activity>> {
     let m = mcp(&h);
-    let pool = m.audit.get().ok_or_else(|| DbError::new("db", "AI Activity is not available."))?;
+    let pool = m.audit.get().ok_or_else(|| DbError::new("db", ACTIVITY_CLOSED))?;
     audit::list(pool, &query).await
 }
 
 #[tauri::command]
 pub async fn mcp_activity_clear(h: tauri::AppHandle, before_ms: Option<i64>) -> Res<u64> {
     let m = mcp(&h);
-    let pool = m.audit.get().ok_or_else(|| DbError::new("db", "AI Activity is not available."))?;
+    let pool = m.audit.get().ok_or_else(|| DbError::new("db", ACTIVITY_CLOSED))?;
     let n = audit::clear(pool, before_ms).await?;
     m.changed();
     Ok(n)

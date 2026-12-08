@@ -92,11 +92,11 @@ function Acts({ path, container }: { path: Path; container: boolean }) {
   return (
     <span className="jx-ra">
       {container && (
-        <button data-tip="Focus here" aria-label="Focus here" onClick={(e) => (e.stopPropagation(), f.drill(path))}>
+        <button data-tip="Focus here" aria-label={`Focus on ${path.length ? path[path.length - 1] : "root"}`} onClick={(e) => (e.stopPropagation(), f.drill(path))}>
           <ArrowRight size={11} weight="bold" />
         </button>
       )}
-      <button data-tip="More" aria-label="More" onClick={(e) => (e.stopPropagation(), f.menu(path, e))}>
+      <button data-tip="More" aria-label={`More actions for ${path.length ? path[path.length - 1] : "root"}`} onClick={(e) => (e.stopPropagation(), f.menu(path, e))}>
         <DotsThree size={14} weight="bold" />
       </button>
     </span>
@@ -278,29 +278,29 @@ function Menu({ at, onClose, path, field, v, t, col, pk, onDrill, onExpand, onCo
   return (
     <Popover at={at} onClose={onClose} width={300} align="end">
       <button className="item" onClick={act(() => copy(typeof x === "string" ? x : JSON.stringify(x, null, 2), "Copied value"))}>
-        <span className="grow">Copy value</span>
+        <span className="grow">Copy Value</span>
       </button>
       <button className="item" onClick={act(() => copy(jsonPath(path), "Copied path"))}>
-        <span className="grow">Copy path</span>
+        <span className="grow">Copy Path</span>
         <span className="dim mono jx-sub">{jsonPath(path)}</span>
       </button>
       <button className="item" onClick={act(() => copy(sql, "Copied SQL path"))}>
-        <span className="grow">Copy SQL path</span>
+        <span className="grow">Copy SQL Path</span>
         <span className="dim mono jx-sub">{sql}</span>
       </button>
       {cond && (
         <button className="item" onClick={act(() => filterRows(t, pk, cond))}>
-          <span className="grow">Filter by this value</span>
+          <span className="grow">Filter by This Value</span>
         </button>
       )}
       <hr />
       {!scalar && !field && (
         <button className="item" onClick={act(() => onDrill(path))}>
-          <span className="grow">Focus here</span>
+          <span className="grow">Focus Here</span>
         </button>
       )}
       <button className="item" onClick={act(() => onExpand(path))}>
-        <span className="grow">Expand</span>
+        <span className="grow">Open in JSON View</span>
       </button>
       {field && (
         <button className="item" onClick={act(() => onCompare(at))}>
@@ -409,10 +409,10 @@ export function JsonField({ t, row, col, onEdit }: { t: Table; row: Row; col: Co
             >
               <MagnifyingGlass size={13} weight="bold" />
             </button>
-            <button className="jx-btn" data-tip="Expand" aria-label="Expand" onClick={() => expand(path)}>
+            <button className="jx-btn" data-tip="Open in JSON view" aria-label="Open in JSON view" onClick={() => expand(path)}>
               <ArrowsOutSimple size={13} weight="bold" />
             </button>
-            <button className="jx-btn" data-tip="More" aria-label="More" onClick={(e) => setMenu({ at: e.currentTarget.getBoundingClientRect(), path, field: true })}>
+            <button className="jx-btn" data-tip="More" aria-label={`More actions for ${col.name}`} onClick={(e) => setMenu({ at: e.currentTarget.getBoundingClientRect(), path, field: true })}>
               <DotsThree size={15} weight="bold" />
             </button>
           </span>

@@ -2,10 +2,16 @@
 // databases really produced. Run: bun dev/plan-check.ts
 import assert from "node:assert/strict";
 import type { Database, Table } from "../src/data/model";
-import { explain, indexSet } from "../src/plan/explain";
 import { actualTotal, elapsedMs, inclusiveMs, selfMs } from "../src/plan/model";
 import { readMysql } from "../src/plan/mysql";
 import { readPg } from "../src/plan/pg";
+// explain.ts reaches settings.ts through format.ts, which touches window and localStorage on load: stub them first (see activity-check.ts).
+Object.assign(globalThis, {
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} },
+  document: { documentElement: { dataset: {}, classList: { add() {}, remove() {} } } },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+});
+const { explain, indexSet } = await import("../src/plan/explain");
 
 const table = (schema: string, name: string, estimate: number, columns: string[], indexes: [string, string[]][] = []): Table => ({
   id: `${schema}.${name}`, schema, name, kind: "table", estimate, sizeBytes: null, pk: [], constraints: [], foreignKeys: [],
@@ -108,4 +114,6 @@ assert.match(plain(indexSet("postgres", withPlain, "((username)::text ~~ 'ali%':
 assert.equal(indexSet("postgres", withPlain, "((username)::text = 'ali'::text)").relevant[0].fit, "fits");
 // No filter: nothing is relevant, every index is listed.
 assert.deepEqual([indexSet("postgres", users, undefined).relevant.length, indexSet("postgres", users, undefined).other.length], [0, 7]);
+// A verdict never opens by repeating its own label (Unlikely, It depends…).
+for (const x of [myX, pgX, estX]) for (const n of x.nodes) assert.doesNotMatch(n.problem.text, /^(No|Not likely|Not necessarily|Not by itself|Usually not)\b/, n.problem.text);
 console.log("plan: ok");

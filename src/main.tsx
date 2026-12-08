@@ -11,6 +11,8 @@ import { logCrash } from "./shell/crashReport";
 import { useStore } from "./store";
 import { startSettingsEffects } from "./data/settings";
 import { hydrate } from "./data/queries";
+import { api } from "./data/api";
+import { setRegion } from "./lib/format";
 
 // Lets screenshot automation drive navigation in development.
 if (import.meta.env.DEV) Object.assign(window, { loupe: useStore });
@@ -38,7 +40,8 @@ new MutationObserver((records) => {
 }).observe(document.documentElement, { childList: true, subtree: true });
 
 // Saved queries are read before the first render: a query page restored at launch shows its own text, never a blank.
-void hydrate().finally(() =>
+// The Mac's region format too, so the first dates and times already read the way the Mac writes them.
+void Promise.all([hydrate(), api.regionFormat().then(setRegion, () => setRegion(null))]).finally(() =>
   createRoot(document.getElementById("root")!, { onCaughtError: logCrash, onUncaughtError: logCrash }).render(
     <CrashBoundary>
       <App />

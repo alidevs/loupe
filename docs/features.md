@@ -2,7 +2,7 @@
 
 ## Connections
 
-**Connections** (<kbd>⌘0</kbd>) groups your servers by environment: Production, Staging, Local and Unassigned, with the connected ones first. Production is shown in red on its tab and in history, so it always looks like Production. TLS ranges from `disable` to `verify-full`, with your own CA file, chosen with **Choose…**. Passwords live only in the macOS Keychain. **Import…** reads a Tabularis connection export. Loupe reads and writes only files you hand it yourself: one picked in a file dialog, a `.sql` file dropped on the editor, or an export it just saved for you.
+**Connections** (<kbd>⌘0</kbd>) groups your servers by environment: Production, Staging, Local and No environment, with the connected ones first. Production is shown in red on its tab and in history, so it always looks like Production. TLS ranges from `disable` to `verify-full`, with your own CA file, chosen with **Choose…**. Passwords live only in the macOS Keychain. **Import connections…** reads a Tabularis connection export. Loupe reads and writes only files you hand it yourself: one picked in a file dialog, a `.sql` file dropped on the editor, or an export it just saved for you.
 
 ## Browse
 
@@ -31,10 +31,10 @@ Each chart is a query. Pick from numbers, gauges, lines, areas, bars, combos, wa
 
 ## When the database is slow
 
-**Activity** (<kbd>⌘7</kbd>) shows what the server is doing now: every session with its state, how long its statement and transaction have run, and what it waits for. Blocking chains lead from each waiting session to the one holding it up, including a session sitting idle inside an open transaction. It reads only the server's monitoring views with your own account, says when that account sees less than the whole server, and never kills or cancels anything.
+**Sessions** (<kbd>⌘7</kbd>) shows what the server is doing now: every session with its state, how long its statement and transaction have run, and what it waits for. Blocking chains lead from each waiting session to the one holding it up, including a session sitting idle inside an open transaction. It reads only the server's monitoring views with your own account, says when that account sees less than the whole server, and never kills or cancels anything.
 
 On slow or unreliable networks Loupe keeps working and never sends anything twice; see [How SQL runs](execution.md#slow-and-unreliable-networks).
 
 ## Made for the Mac
 
-Loupe's own palette (**Default** in Settings → Appearance) in light and dark, plus Rosé Pine, Catppuccin, Vesper and Cyberdream, all set in Geist. Native window chrome, optional Liquid Glass (the title bar, sidebar and status bar on the Mac's glass, tinted with the theme, while tables, editors and documents stay solid; with its own Increase Contrast), **Go to anything** on <kbd>⌘P</kbd>, a connection switcher on <kbd>⌘K</kbd>, and keyboard shortcuts for almost everything.
+Loupe's own palette (**Default** in Settings → Appearance) in light and dark, plus Rosé Pine, Catppuccin, Vesper and Cyberdream, all set in Geist. Native window chrome, optional Liquid Glass (the title bar, sidebar and status bar on the Mac's glass, tinted with the theme, while tables, editors and documents stay solid; with its own Glass contrast), **Go to anything** on <kbd>⌘P</kbd>, a connection switcher on <kbd>⌘K</kbd>, and keyboard shortcuts for almost everything.

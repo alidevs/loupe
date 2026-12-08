@@ -14,7 +14,7 @@ import { profileOf, profileStep, salientPaths, SYNC_ROWS, type Profile } from ".
 import { inBackground, inView } from "./background";
 import { isReturning, rememberScroll, savedScroll } from "./usePages";
 import { getAt, isObj } from "../lib/json";
-import { count, duration, grouped } from "../lib/format";
+import { count, duration, grouped, plural } from "../lib/format";
 import { formatGrid, FORMAT_LABEL, FORMATS, hasExporter, openExporter } from "../lib/export";
 import { openJson } from "../json/doc";
 import { cellEditBlocker, openCellEditor } from "./edit";
@@ -75,7 +75,7 @@ function ProfileStrip({ col, p, onPick }: { col: Column; p: Profile; onPick?: (v
         {p.parts.map((x) => {
           const tn = col.kind === "enum" || col.kind === "bool" ? tone(x.value) : "neutral";
           const fill = col.kind === "bool" ? (x.value === "true" ? "var(--fg-2)" : "var(--fg-4)") : tn === "neutral" ? neutralFill(neutral++) : TONE_FILL[tn];
-          return <button key={x.value} style={{ flex: x.n, background: fill }} data-tip={`${x.value}\n${x.n} of ${p.total} loaded rows · click to filter`} onClick={(e) => (e.stopPropagation(), onPick?.(x.value))} />;
+          return <button key={x.value} style={{ flex: x.n, background: fill }} data-tip={`${x.value || "(empty string)"}\n${x.n} of ${plural(p.total, "loaded row")} · click to filter`} aria-label={`Filter ${col.name} to ${x.value || "empty string"}, ${plural(x.n, "row")}`} onClick={(e) => (e.stopPropagation(), onPick?.(x.value))} />;
         })}
         {p.nulls > 0 && <i className="nulls" style={{ flex: p.nulls }} data-tip={`NULL\n${p.nulls} of ${p.total}`} />}
       </div>
@@ -96,7 +96,7 @@ function ProfileStrip({ col, p, onPick }: { col: Column; p: Profile; onPick?: (v
   return (
     <div className="prof dist">
       <span>{count(p.distinct)} distinct</span>
-      {p.nulls > 0 && <span className="n">{Math.round(nullPct * 100)}% null</span>}
+      {p.nulls > 0 && <span className="n">{Math.round(nullPct * 100)}% NULL</span>}
     </div>
   );
 }
@@ -134,13 +134,13 @@ const HeaderCell = memo(function HeaderCell({ col, t, gridKey, rows, grows, widt
   const prof = useProfile(col, rows, grows, box);
   const menu = (where: { clientX: number; clientY: number } | Element) =>
     openMenu(where, [
-      { label: "Sort ascending", icon: <SortAscending size={14} />, action: () => setSort(1) },
-      { label: "Sort descending", icon: <SortDescending size={14} />, action: () => setSort(-1) },
-      ...(onExplore ? [{ label: "Explore column", icon: <ChartBar size={14} />, action: () => onExplore(col.name) }] : []),
-      ...(values ? [{ label: "Filter by values…", icon: <FunnelSimple size={14} />, action: () => values() }] : []),
+      { label: "Sort Ascending", icon: <SortAscending size={14} />, action: () => setSort(1) },
+      { label: "Sort Descending", icon: <SortDescending size={14} />, action: () => setSort(-1) },
+      ...(onExplore ? [{ label: "Explore Column", icon: <ChartBar size={14} />, action: () => onExplore(col.name) }] : []),
+      ...(values ? [{ label: "Filter by Values…", icon: <FunnelSimple size={14} />, action: () => values() }] : []),
       ...(onFilter ? [{ label: `Filter on ${col.name} in SQL…`, icon: <Code size={14} />, action: () => onFilter(col.name, "") }] : []),
       "-",
-      { label: "Hide column", icon: <EyeSlash size={14} />, disabled: !!col.pk, hint: col.pk ? "primary key" : undefined, action: () => set({ hidden: { ...useStore.getState().hidden, [gridKey]: [...(useStore.getState().hidden[gridKey] ?? []), col.name] } }) },
+      { label: "Hide Column", icon: <EyeSlash size={14} />, disabled: !!col.pk, hint: col.pk ? "primary key" : undefined, action: () => set({ hidden: { ...useStore.getState().hidden, [gridKey]: [...(useStore.getState().hidden[gridKey] ?? []), col.name] } }) },
     ]);
   const setSort = (dir: 1 | -1 | 0) => set({ sort: { ...useStore.getState().sort, [gridKey]: dir ? { col: col.name, dir } : undefined } });
   // The column's value list, under its header. JSON, arrays and binary values have none.
@@ -152,11 +152,11 @@ const HeaderCell = memo(function HeaderCell({ col, t, gridKey, rows, grows, widt
   };
   return (
     // Right-click opens the column's menu where the pointer is.
-    <div ref={box} className={`gh ${sticky ? "sticky" : ""} ${(col.kind === "num" || col.kind === "int" || col.kind === "money") && !col.fk ? "right" : ""}${exploring ? " exploring" : ""}${values && filtered ? " filtered" : ""}`} onContextMenu={(e) => (e.preventDefault(), menu(e))}>
+    <div ref={box} role="columnheader" aria-sort={s?.col === col.name ? (s.dir === 1 ? "ascending" : "descending") : undefined} className={`gh ${sticky ? "sticky" : ""} ${(col.kind === "num" || col.kind === "int" || col.kind === "money") && !col.fk ? "right" : ""}${exploring ? " exploring" : ""}${values && filtered ? " filtered" : ""}`} onContextMenu={(e) => (e.preventDefault(), menu(e))}>
       <button className="gh-top" onClick={() => setSort(s?.col === col.name ? (s.dir === 1 ? -1 : 0) : 1)} data-tip={col.comment}>
         <KindIcon kind={col.kind} size={11} />
         <span className="gh-name">{col.name}</span>
-        {s?.col === col.name && (s.dir === 1 ? <ArrowUp size={11} weight="bold" color="var(--accent-mark)" aria-label="sorted ascending" /> : <ArrowDown size={11} weight="bold" color="var(--accent-mark)" aria-label="sorted descending" />)}
+        {s?.col === col.name && (s.dir === 1 ? <ArrowUp size={11} weight="bold" color="var(--accent-mark)" aria-hidden="true" /> : <ArrowDown size={11} weight="bold" color="var(--accent-mark)" aria-hidden="true" />)}
         {col.pk && <Key size={10} weight="bold" color="var(--accent-mark)" />}
         {col.fk && <ArrowUpRight size={10} weight="bold" color="var(--fg-3)" />}
       </button>
@@ -317,7 +317,7 @@ const goSoon = (e: React.MouseEvent, go: () => void) => {
 const GridRow = memo(function GridRow({ row, i, cols, t, on, sel, mark, cur, curTip, c0, c1, edge, onDown, onDbl, onCtx, salient, db, conn }: RowProps) {
   const id = String(row[KEY]);
   return (
-    <div className={`gr${on ? " on" : ""}${sel ? " sel" : ""}${mark >= 0 ? " marked" : ""}`} data-pk={id} onMouseDown={(e) => onDown(e, id)} onDoubleClick={(e) => onDbl(e, id)} onContextMenu={(e) => onCtx(e, id)}>
+    <div role="row" aria-rowindex={i + 2} aria-selected={sel} className={`gr${on ? " on" : ""}${sel ? " sel" : ""}${mark >= 0 ? " marked" : ""}`} data-pk={id} onMouseDown={(e) => onDown(e, id)} onDoubleClick={(e) => onDbl(e, id)} onContextMenu={(e) => onCtx(e, id)}>
       <div className="gc gutter">{mark >= 0 ? <span className="mark">{"AB"[mark]}</span> : i + 1}</div>
       {cols.map((c, k) => {
         const v = row[c.name];
@@ -326,15 +326,15 @@ const GridRow = memo(function GridRow({ row, i, cols, t, on, sel, mark, cur, cur
         // A range of cells is tinted, and its edge cells outline it as one rectangle.
         const rng = k >= c0 && k <= c1 ? ` rng${edge & 1 ? " rng-t" : ""}${edge & 2 ? " rng-b" : ""}${k === c0 ? " rng-l" : ""}${k === c1 ? " rng-r" : ""}` : "";
         return (
-          <div key={c.name} data-col={c.name} data-tip={cur === c.name && curTip ? curTip : undefined} className={`gc ${k === 0 && c.pk ? "sticky" : ""} ${right ? "right" : ""} k-${c.kind}${cur === c.name ? " cur" : ""}${rng}`}>
+          <div key={c.name} role="gridcell" data-col={c.name} data-tip={cur === c.name && curTip ? curTip : undefined} className={`gc ${k === 0 && c.pk ? "sticky" : ""} ${right ? "right" : ""} k-${c.kind}${cur === c.name ? " cur" : ""}${rng}`}>
             {c.fk && v != null ? <RefCell conn={conn} db={db} col={c} v={v} /> : c.kind === "json" ? <JsonCell col={c} v={v} paths={salient[c.name]} /> : <Cell col={c} v={v} />}
             {c.fk && v != null && t.id !== "result" && (
-              <button className="gc-go" data-tip={`Open ${c.fk.table}`} onClick={(e) => goSoon(e, () => followFk(db, c, v))}>
+              <button className="gc-go" aria-label={`Open ${c.fk.table} record ${String(v)}`} data-tip={`Open ${c.fk.table}`} onClick={(e) => goSoon(e, () => followFk(db, c, v))}>
                 <ArrowUpRight size={11} weight="bold" />
               </button>
             )}
             {c.kind === "json" && v != null && (
-              <button className="gc-go" data-tip="Open JSON  ⌘J" onClick={(e) => goSoon(e, () => openJson(t, row, c.name))}>
+              <button className="gc-go" aria-label={`Open ${c.name} in JSON view`} data-tip="Open JSON  ⌘J" onClick={(e) => goSoon(e, () => openJson(t, row, c.name))}>
                 <BracketsCurly size={11} weight="bold" />
               </button>
             )}
@@ -370,7 +370,7 @@ function between(sorted: Row[], at: Map<string, number>, from: string, to: strin
 }
 
 function toClipboard(text: string, done: string) {
-  void writeClipboard(text).then((ok) => useStore.getState().notify(ok ? done : "The clipboard is not available"));
+  void writeClipboard(text).then((ok) => useStore.getState().notify(ok ? done : "Could not copy. The clipboard is not available."));
 }
 
 /** Text the person selected on the page, which ⌘C leaves to the browser. A selection left behind in an editor that has lost focus is not one. */
@@ -412,7 +412,7 @@ function GridKeys({ t, row, column, range, canOpen }: { t: Table; row?: Row; col
       <KeyHint k="⌘C">{range ? "copy cells" : column ? "copy cell" : "copy row"}</KeyHint>
       {column && !result ? (
         why ? (
-          <KeyHint k="↵" off tip={`Not editable: ${why}`}>
+          <KeyHint k="↵" off tip={why}>
             open record · cell not editable
           </KeyHint>
         ) : (
@@ -421,7 +421,7 @@ function GridKeys({ t, row, column, range, canOpen }: { t: Table; row?: Row; col
       ) : (
         canOpen && <KeyHint k="↵">open record</KeyHint>
       )}
-      <KeyHint k="esc" minor>clear</KeyHint>
+      <KeyHint k="Esc" minor>clear</KeyHint>
     </StatusSlot>
   );
 }
@@ -575,7 +575,7 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
   const copyRows = useCallback(
     (format: ExportFormat) => {
       const r = rowsText(format);
-      if (r) toClipboard(r.text, `Copied ${grouped(r.n)} ${r.n === 1 ? "row" : "rows"} as ${FORMAT_LABEL[format]}`);
+      if (r) toClipboard(r.text, `Copied ${plural(r.n, "row")} as ${FORMAT_LABEL[format]}`);
       return !!r;
     },
     [rowsText],
@@ -671,30 +671,30 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
       const n = Math.max(1, chosen.reduce((k, key) => k + (index.has(key) ? 1 : 0), 0));
       const row = sorted[at];
       const column = cols[col];
-      const why = row && column ? cellEditBlocker(t, row, column) : "right-click a cell to edit it";
+      const why = row && column ? cellEditBlocker(t, row, column, true) : "no cell chosen";
       // Filter on the column's values in what is chosen: the range of cells, else the selected rows, else this cell.
       const { onCellFilter } = live.current;
-      const fwhy = !column ? "right-click a cell" : cellFilterBlocker(column);
+      const fwhy = !column ? "no cell chosen" : cellFilterBlocker(column);
       const scope = !onCellFilter || fwhy ? [] : rg && inside ? sorted.slice(rg.r0, rg.r1 + 1) : n > 1 ? chosen.flatMap((k) => (index.has(k) ? [sorted[index.get(k)!]] : [])) : row ? [row] : [];
       const values = [...new Map(scope.map((r) => [r[column.name] == null ? null : String(r[column.name]), r[column.name]])).values()];
       const one = values.length === 1 ? (values[0] == null ? "NULL" : String(values[0]).slice(0, 24)) : undefined;
       openMenu(e, [
-        { label: n === 1 ? "Copy row" : `Copy ${grouped(n)} rows`, icon: <Copy size={14} />, hint: FORMAT_LABEL[live.current.copyFormat], action: () => copyRows(live.current.copyFormat) },
-        { label: rg && inside && !isSingle(rg) ? `Copy ${grouped(rg.r1 - rg.r0 + 1)}×${rg.c1 - rg.c0 + 1} cells` : "Copy cell value", disabled: !name, action: () => copyCells(rg && inside ? rg : { r0: at, r1: at, c0: col, c1: col }) },
-        { heading: "Copy as" },
+        { label: n === 1 ? "Copy Row" : `Copy ${grouped(n)} Rows`, icon: <Copy size={14} />, hint: FORMAT_LABEL[live.current.copyFormat], action: () => copyRows(live.current.copyFormat) },
+        { label: rg && inside && !isSingle(rg) ? `Copy ${grouped(rg.r1 - rg.r0 + 1)}×${rg.c1 - rg.c0 + 1} Cells` : "Copy Cell Value", disabled: !name, action: () => copyCells(rg && inside ? rg : { r0: at, r1: at, c0: col, c1: col }) },
+        { heading: "Copy As" },
         ...FORMATS.map((f) => ({ label: FORMAT_LABEL[f], action: () => copyRows(f) })),
         ...(onCellFilter
           ? [
               "-" as const,
-              { label: values.length > 1 ? `Filter by these ${grouped(values.length)} values` : "Filter by this", icon: <FunnelSimple size={14} />, disabled: !!fwhy, hint: fwhy ?? one, action: () => onCellFilter(column.name, values, false) },
-              { label: values.length > 1 ? `Exclude these ${grouped(values.length)} values` : "Exclude this", icon: <FunnelSimpleX size={14} />, disabled: !!fwhy, hint: fwhy ?? one, action: () => onCellFilter(column.name, values, true) },
-              ...(live.current.onValues ? [{ label: "Filter by values…", disabled: !!fwhy, action: () => live.current.onValues?.(column.name, (e.target as HTMLElement).closest(".gc") ?? (e.target as HTMLElement)) }] : []),
+              { label: values.length > 1 ? `Filter by These ${grouped(values.length)} Values` : "Filter by This", icon: <FunnelSimple size={14} />, disabled: !!fwhy, hint: fwhy ?? one, action: () => onCellFilter(column.name, values, false) },
+              { label: values.length > 1 ? `Exclude These ${grouped(values.length)} Values` : "Exclude This", icon: <FunnelSimpleX size={14} />, disabled: !!fwhy, hint: fwhy ?? one, action: () => onCellFilter(column.name, values, true) },
+              ...(live.current.onValues ? [{ label: "Filter by Values…", disabled: !!fwhy, action: () => live.current.onValues?.(column.name, (e.target as HTMLElement).closest(".gc") ?? (e.target as HTMLElement)) }] : []),
             ]
           : []),
         "-",
-        { label: n === 1 ? "Export row…" : "Export selection…", icon: <DownloadSimple size={14} />, disabled: !hasExporter(gridKey), action: () => openExporter(gridKey) },
+        { label: n === 1 ? "Export Row…" : "Export Selection…", icon: <DownloadSimple size={14} />, disabled: !hasExporter(gridKey), action: () => openExporter(gridKey) },
         "-",
-        { label: "Edit cell…", icon: <PencilSimple size={14} />, disabled: !!why, hint: why ?? undefined, action: () => editCell(id, name) },
+        { label: "Edit Cell…", icon: <PencilSimple size={14} />, disabled: !!why, hint: why ?? undefined, action: () => editCell(id, name) },
       ]);
     },
     [copyRows, copyCells, editCell],
@@ -787,7 +787,7 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
           // Return on a cell that cannot be edited says why, and opens the record as a double click does.
           const why = cellEditBlocker(t, row, column);
           if (why) {
-            useStore.getState().notify(`${column.name} can't be edited here: ${why}`);
+            useStore.getState().notify(`Cannot edit ${column.name}. ${why}`);
             if (key === "Enter") onOpen?.(selected);
           } else editCell(selected, column.name);
         } else if (key === "F2" && t.id !== "result") setCursor(cols[0] ? { col: cols[0].name } : null);
@@ -810,7 +810,7 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
       if (!r) return;
       e.clipboardData?.setData("text/plain", r.text);
       e.preventDefault();
-      useStore.getState().notify(`Copied ${grouped(r.n)} ${r.n === 1 ? "row" : "rows"} as ${FORMAT_LABEL[format]}`);
+      useStore.getState().notify(`Copied ${plural(r.n, "row")} as ${FORMAT_LABEL[format]}`);
     };
     window.addEventListener("keydown", onKey);
     document.addEventListener("copy", onCopy);
@@ -864,8 +864,8 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
   };
 
   return (
-    <div className={`grid ink ${scrolledX ? "scrolled-x" : ""}${refreshing ? " refreshing" : ""}`} ref={scroller} tabIndex={0} aria-busy={loading || refreshing || undefined} style={{ ["--cols" as string]: template, ["--row-w" as string]: `${rowWidth}px`, ["--gutter-w" as string]: `${gutter}px` }} onScroll={onScroll}>
-      <div className="ghr">
+    <div className={`grid ink ${scrolledX ? "scrolled-x" : ""}${refreshing ? " refreshing" : ""}`} ref={scroller} tabIndex={0} role="grid" aria-label={t.id === "result" ? "Query result" : `Rows of ${t.name}`} aria-rowcount={sorted.length + 1} aria-multiselectable="true" aria-busy={loading || refreshing || undefined} style={{ ["--cols" as string]: template, ["--row-w" as string]: `${rowWidth}px`, ["--gutter-w" as string]: `${gutter}px` }} onScroll={onScroll}>
+      <div className="ghr" role="row" aria-rowindex={1}>
         <div className="gh gutter" />
         {cols.map((c, k) => (
           <HeaderCell key={c.name} col={c} t={t} gridKey={gridKey} rows={rows} grows={!!onEndReached} width={w(c)} sticky={k === 0 && !!c.pk} onFilter={onFilter && filterCol} onValues={onValues && valuesCol} filtered={!!filteredCols?.includes(c.name)} onExplore={onExplore && exploreCol} exploring={exploring === c.name} pending={loading && !rows.length} />
@@ -924,7 +924,7 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
               <DownloadSimple size={12} /> Export…
             </button>
           )}
-          <button className="btn icon" onClick={() => setSelection(gridKey, t, [], null)} data-tip="Clear selection  esc" aria-label="Clear selection">
+          <button className="btn icon" onClick={() => setSelection(gridKey, t, [], null)} data-tip="Clear selection  Esc" aria-label="Clear selection">
             <X size={11} weight="bold" />
           </button>
         </div>

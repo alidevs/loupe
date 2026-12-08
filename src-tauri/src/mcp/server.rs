@@ -47,15 +47,15 @@ struct Reply {
 pub async fn listen(m: Mcp, ct: CancellationToken) -> Res<()> {
     let path = m.socket();
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Cannot create {}: {e}", dir.display())))?;
+        std::fs::create_dir_all(dir).map_err(|e| DbError::input(format!("Could not create {}: {e}.", dir.display())))?;
     }
     // A socket left by a Loupe that did not quit cleanly; a live one belongs to another Loupe of this user.
     if UnixStream::connect(&path).await.is_ok() {
         return Err(DbError::input("Another Loupe is already serving agents for this account."));
     }
     let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).map_err(|e| DbError::input(format!("Cannot listen on {}: {e}", path.display())))?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| DbError::input(format!("Cannot restrict {}: {e}", path.display())))?;
+    let listener = UnixListener::bind(&path).map_err(|e| DbError::input(format!("Could not listen on {}: {e}.", path.display())))?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| DbError::input(format!("Could not restrict {}: {e}.", path.display())))?;
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -123,11 +123,11 @@ async fn accept(m: Mcp, mut stream: UnixStream) {
             return Err(NOT_SET_UP.into());
         };
         if !secret_matches(&m, &c.id, &hello.secret) {
-            return Err("This client's authorization does not match. Set it up again in Loupe → Settings → AI Access.".into());
+            return Err("This agent's secret does not match the one Loupe holds. Set the agent up again in Loupe → Settings → AI Access.".into());
         }
         verified = true;
         if let Some(k) = launcher_kind.filter(|k| *k != c.kind) {
-            return Err(format!("This Loupe client is set up for {}, but {} started it. Set up {} in Loupe → Settings → AI Access.", label(&c.kind), label(k), label(k)));
+            return Err(format!("This agent entry was set up for {}, but {} started it. Set up {} in Loupe → Settings → AI Access.", label(&c.kind), label(k), label(k)));
         }
         Ok(())
     })();
@@ -160,7 +160,7 @@ async fn accept(m: Mcp, mut stream: UnixStream) {
     m.end_session(&sid).await;
 }
 
-const NOT_SET_UP: &str = "This client is not set up in Loupe, or was revoked. Set it up again in Loupe → Settings → AI Access.";
+const NOT_SET_UP: &str = "This agent is not set up in Loupe, or was revoked. Set it up in Loupe → Settings → AI Access.";
 
 fn same_executable(pid: i32) -> bool {
     let mine = std::env::current_exe().and_then(std::fs::canonicalize).ok();
@@ -229,7 +229,7 @@ pub fn bridge(args: &[String]) -> i32 {
         1
     };
     let Some(client) = args.windows(2).find(|w| w[0] == "--client").map(|w| w[1].clone()) else {
-        return fail("usage: loupe mcp --client <id> (Loupe → Settings → AI Access writes this for you)");
+        return fail("Usage: loupe mcp --client <id>. Loupe → Settings → AI Access writes this for you.");
     };
     let Some(home) = std::env::var_os("HOME") else { return fail("HOME is not set.") };
     let home = PathBuf::from(home);
@@ -237,22 +237,22 @@ pub fn bridge(args: &[String]) -> i32 {
     let secret = match settings::read_password(&secret_account(&client)) {
         Ok(Some(s)) => s,
         Ok(None) if identity::unfinished(&home) => return fail("Loupe has been updated and has not finished moving your settings yet. Open Loupe (quit the earlier version if it is still open), then try again."),
-        Ok(None) => return fail("this client is not set up in Loupe, or was revoked. Set it up in Loupe → Settings → AI Access."),
+        Ok(None) => return fail("This agent is not set up in Loupe, or was revoked. Set it up in Loupe → Settings → AI Access."),
         Err(e) => return fail(&e.message),
     };
     let Ok(mut sock) = std::os::unix::net::UnixStream::connect(&path) else {
-        return fail("Loupe is not running, or AI Access is off. Open Loupe and turn on AI Access in Settings.");
+        return fail("Loupe is not running, or Loupe MCP is off. Open Loupe, then turn on Loupe MCP in Settings → AI Access.");
     };
     let mut hello = serde_json::to_vec(&Hello { client, secret }).unwrap_or_default();
     hello.push(b'\n');
     if sock.write_all(&hello).is_err() {
-        return fail("Loupe closed the connection.");
+        return fail("Loupe closed the connection before accepting this agent.");
     }
     let mut line = String::new();
-    let Ok(read) = sock.try_clone() else { return fail("cannot use the connection to Loupe.") };
+    let Ok(read) = sock.try_clone() else { return fail("Could not use the connection to Loupe.") };
     let mut reader = std::io::BufReader::new(read);
     if reader.read_line(&mut line).is_err() || line.is_empty() {
-        return fail("Loupe closed the connection.");
+        return fail("Loupe closed the connection without answering.");
     }
     match serde_json::from_str::<Reply>(&line) {
         Ok(Reply { ok: Some(true), .. }) => {}
@@ -260,7 +260,7 @@ pub fn bridge(args: &[String]) -> i32 {
         _ => return fail("Loupe answered something unexpected."),
     }
     // stdin → Loupe on a thread; Loupe → stdout here. Whichever side ends first ends the bridge.
-    let Ok(mut up) = sock.try_clone() else { return fail("cannot use the connection to Loupe.") };
+    let Ok(mut up) = sock.try_clone() else { return fail("Could not use the connection to Loupe.") };
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut up);
         let _ = up.shutdown(std::net::Shutdown::Write);

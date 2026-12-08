@@ -8,9 +8,15 @@
 // Run: bun dev/drift-check.ts
 import assert from "node:assert/strict";
 import fixtures from "./drift-fixtures.json";
-import { explainItem, findings, summarize } from "../src/drift/explain";
-import { migration } from "../src/drift/migrate";
 import type { Comparison, Item } from "../src/drift/types";
+// explain.ts reaches settings.ts through format.ts, which touches window and localStorage on load: stub them first (see activity-check.ts).
+Object.assign(globalThis, {
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} },
+  document: { documentElement: { dataset: {}, classList: { add() {}, remove() {} } } },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+});
+const { explainItem, findings, summarize } = await import("../src/drift/explain");
+const { migration } = await import("../src/drift/migrate");
 
 const { pg, pg14, my, limited, same } = fixtures as unknown as Record<string, Comparison>;
 const item = (cmp: Comparison, id: string): Item => {
@@ -84,4 +90,6 @@ assert.ok(same.items.every((i) => i.status === "same"));
 assert.deepEqual(summarize(same).tables, { added: 0, removed: 0, modified: 0 });
 assert.ok(findings(same).every((f) => f.items.length === 0 || f.key === "versions"));
 
+// Finding titles agree with their counts ("3 indexes", "1 primary key: differs") and use the database's own terms.
+for (const cmp of [pg, pg14, my, limited, same]) for (const f of findings(cmp)) assert.doesNotMatch(f.title, /indexs|\b1 [^:]*: differ\b|\b(?:[02-9]|\d\d+) [^:]*: differs\b|\brule\b/, f.title);
 console.log("drift-check: ok");

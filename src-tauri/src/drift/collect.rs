@@ -26,7 +26,7 @@ struct Reader<'a> {
 impl Reader<'_> {
     async fn rows(&mut self, label: &'static str, sql: &str) -> Res<Vec<Strs>> {
         if self.stop.load(Ordering::SeqCst) {
-            return Err(DbError::new("cancelled", "The comparison was cancelled."));
+            return Err(DbError::new("cancelled", "The comparison was canceled."));
         }
         let e = db::execute(self.sess, self.reg, sql, self.rid, self.timeout_ms, 1_000_000, "introspection").await?;
         // A cut-short catalog read would look like missing objects: refuse it instead.
@@ -376,7 +376,7 @@ const MY_BARE: [&str; 11] = ["tinyint", "smallint", "mediumint", "int", "bigint"
 
 async fn my(r: &mut Reader<'_>, names: &[String], v: (u32, u32, u32)) -> Res<Vec<SchemaSnap>> {
     if r.sess.server_version.starts_with("MariaDB") {
-        return Err(DbError::input("Schema comparison supports MySQL 8.0 and later; MariaDB's catalogs differ."));
+        return Err(DbError::input(format!("Schema comparison needs MySQL 8.0 or later. This server is {}.", r.sess.server_version)));
     }
     if v.0 < 8 {
         return Err(DbError::input(format!("Schema comparison needs MySQL 8.0 or later; this server is {}.", r.sess.server_version)));
@@ -453,8 +453,8 @@ async fn my(r: &mut Reader<'_>, names: &[String], v: (u32, u32, u32)) -> Res<Vec
             let schema_wide = privs.iter().any(|p| &s(p, 0) == n);
             let complete = global || schema_wide;
             let reason = (!complete).then(|| match &role {
-                Some(r) => format!("This user's privileges on `{n}` come from roles ({r}) or individual tables, and MySQL lists only the tables a user holds privileges on. Some objects may be hidden."),
-                None => format!("This user has no schema-wide privilege on `{n}`, and MySQL lists only the tables a user holds privileges on. Some objects may be hidden."),
+                Some(r) => format!("This account's privileges on `{n}` come from roles ({r}) or individual tables, and MySQL lists only the tables an account holds privileges on. Some objects may be hidden."),
+                None => format!("This account has no schema-wide privilege on `{n}`, and MySQL lists only the tables an account holds privileges on. Some objects may be hidden."),
             });
             let row = found.iter().find(|f| &s(f, 0) == n);
             let props = row.map(|f| vec![prop("Default charset", s(f, 1)), prop("Default collation", s(f, 2))]).unwrap_or_default();

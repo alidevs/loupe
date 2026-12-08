@@ -15,7 +15,7 @@ import { useLive } from "../data/live";
 import type { Database, Engine, Row, Table } from "../data/model";
 import { fromCatalog, KEY, resultTable, tableById, toRows } from "../data/model";
 import { settings } from "../data/settings";
-import { grouped } from "../lib/format";
+import { grouped, plural, took } from "../lib/format";
 import { quoteIdent } from "../sql/dialect";
 import { dropDocument, SqlEditor, type SqlEditorApi, type StmtStatus } from "../sql/SqlEditor";
 import { pieceAt, pieceLabel, plainRead, script, unbounded, type Piece } from "../sql/scope";
@@ -28,7 +28,7 @@ import { addPages, onDirtyCheck, openSqlEditor, PAGE_CLOSED, pageLoc, useDb, use
 import { Loading, PlanView } from "../lazy";
 import type { Plan } from "../plan/model";
 import { AnalyzeConfirm } from "../plan/AnalyzeConfirm";
-import { countInto, patchOpen, rowsLine, settle, TX_IDLE, txKey, txOutcome, useTx, type Pending } from "../sql/tx";
+import { countInto, NOT_CONFIRMED, patchOpen, rowsLine, settle, TX_IDLE, txKey, txOutcome, useTx, type Pending } from "../sql/tx";
 import { moved, PENDING_NOTE, pendingRead, TEMP_NOTE, VARS_NOTE, WriteConfirm, type Checked } from "../sql/WriteMode";
 import { ScriptConfirm } from "../sql/Script";
 import { memory, persist, saveViewsSoon, tabId, views, type Saved, type Tab } from "../data/queries";
@@ -161,7 +161,7 @@ function showBatch(b: Batch, show: (b: Batch) => void) {
     },
   };
 }
-const FATE_TEXT: Record<ScriptFate, string> = { pending: "In the script's open transaction: not committed yet.", committed: "Committed.", rolledBack: "Rolled back: not kept.", unknown: "Its outcome is unknown: check the database before running anything again." };
+const FATE_TEXT: Record<ScriptFate, string> = { pending: "In the script's open transaction: not committed yet.", committed: "Committed.", rolledBack: "Rolled back: not kept.", unknown: "Outcome unknown. Check the database before running anything again." };
 const DIRECTIVE = "DELIMITER is a command of the mysql client, not SQL: Run Script follows it, and Smart Run sends statements only.";
 /** The delimiter in effect at `pos`: the last MySQL DELIMITER before it sets it. */
 const delimAt = (all: Piece[], pos: number) => all.findLast((p) => p.directive && p.to <= pos)?.directive ?? ";";
@@ -285,10 +285,10 @@ window.addEventListener(PAGE_CLOSED, (e) => forget((e as CustomEvent<Loc>).detai
 onDirtyCheck((l) => {
   if (l.ws !== "sql" || !l.query) return null;
   const p = useTx.getState().open[txKey(`${l.conn}/${l.db}`, l.query)];
-  if (p) return `It holds an open transaction: ${p.statements === 1 ? "1 statement" : `${p.statements} statements`}, ${rowsLine(p)}, not committed. Closing the page rolls it back.`;
-  if (useRuns.getState()[`${l.conn}/${l.db}`]?.running[l.query]?.script) return "A script is running in it. Closing the page cancels the statement running and the rest; what the script committed stays committed.";
+  if (p) return { kind: "transaction", text: `It holds an open transaction: ${plural(p.statements, "statement")}, ${rowsLine(p)}, not committed. Closing the page rolls it back.` };
+  if (useRuns.getState()[`${l.conn}/${l.db}`]?.running[l.query]?.script) return { kind: "script", text: "A script is running in it. Closing the page cancels the statement running and the rest; what the script committed stays committed." };
   const t = loadSaved(`${l.conn}/${l.db}`)?.tabs.find((x) => x.id === l.query);
-  return t && t.text.trim() && t.text !== (t.base ?? "") ? "Its SQL has changes that are kept nowhere else. Closing the page discards them." : null;
+  return t && t.text.trim() && t.text !== (t.base ?? "") ? { kind: "unsaved", text: "Its SQL has changes that are kept nowhere else. Closing the page discards them." } : null;
 });
 
 // Catalogs of the other databases queries run in, read when a page first needs them (keyed by connection, connect count and database).
@@ -307,6 +307,7 @@ function DbChip({ databases, current, other, locked, onPick }: { databases: stri
         aria-haspopup="menu"
         aria-expanded={!!pop.at}
         data-tip={locked ? "Finish or cancel what runs here, and commit or roll back, before changing this query's database" : "The database this query runs in. Changing it affects this query only."}
+        aria-label={locked ? `${current}. Unavailable: finish or cancel what runs here, and commit or roll back, before changing this query's database` : undefined}
       >
         <span>{current}</span>
         <CaretDown size={9} weight="bold" />
@@ -338,20 +339,13 @@ function origins(db: Database, cols: ResultColumn[]): { from: Table | null; keye
   return { from, keyed: null };
 }
 
-function fmtMs(ms: number) {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)} min ${s % 60} s`;
-}
-
 function Elapsed({ since }: { since: number }) {
   const [, tick] = useState(0);
   useEffect(() => {
     const i = setInterval(() => tick((n) => n + 1), 100);
     return () => clearInterval(i);
   }, []);
-  return <>{fmtMs(performance.now() - since)}</>;
+  return <>{took(performance.now() - since)}</>;
 }
 
 /** Where the server pointed: 1-based character offset into the executed text. */
@@ -409,8 +403,6 @@ interface Run {
 
 /* Running several statements --------------------------------------------------------------------------------------- */
 
-const plural = (n: number, one: string, many = `${one}s`) => `${grouped(n)} ${n === 1 ? one : many}`;
-
 /** The split Run button: ⌘↵ on the left, every way to run in the menu. Hovering a way tints the statements it would send. */
 function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, onAll, onScript }: { st: StmtStatus; ed: RefObject<SqlEditorApi | null>; engine: Engine; onRun: () => void; onCurrent: () => void; onSelection: () => void; onChecked: () => void; onAll: () => void; onScript: (selection: boolean) => void }) {
   const pop = usePop();
@@ -429,7 +421,7 @@ function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, o
       <button className="item rm-item" disabled={!ps.length || !!b} onMouseEnter={() => tint(ps)} onMouseLeave={() => tint([])} onClick={() => (close(), act())}>
         <span className="grow">
           <span className="rm-t">{title}</span>
-          <span className={`rm-n ${b ? "bad" : ""}`}>{b ? `Statement ${b.n} cannot run safely` : note}</span>
+          <span className={`rm-n ${b ? "bad" : ""}`}>{b ? `Statement ${b.n} cannot run` : note}</span>
         </span>
         {kbd && <kbd>{kbd}</kbd>}
       </button>
@@ -443,7 +435,7 @@ function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, o
         onClick={onRun}
         onMouseEnter={() => !st.selection && st.count > 1 && st.current && tint([st.current])}
         onMouseLeave={() => tint([])}
-        data-tip={st.selection ? "Run exactly the selected SQL  ⌘↵" : "Run the statement at the caret  ⌘↵\nMore ways to run: the menu on the right"}
+        data-tip={st.selection ? "Run exactly the selected SQL" : "Run the statement at the caret\nMore ways to run: the menu on the right"}
       >
         <Play size={10} weight="fill" />
         {label}
@@ -455,19 +447,19 @@ function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, o
       {pop.at && (
         <Popover at={pop.at} onClose={close} align="end" width={300}>
           <div className="rm-head">Smart Run · changes wait for your Commit</div>
-          {item("Current statement", cur ? `Statement ${cur.n} · ${pieceLabel(cur.sql, engine)}` : "No statement at the caret", cur ? [cur] : [], onCurrent, inSel.length ? undefined : "⌘↵")}
+          {item("Current Statement", cur ? `Statement ${cur.n} · ${pieceLabel(cur.sql, engine)}` : "No statement at the caret", cur ? [cur] : [], onCurrent, inSel.length ? undefined : "⌘↵")}
           {item("Selected SQL", inSel.length ? (inSel.length === 1 ? "Exactly the highlighted SQL" : `${plural(inSel.length, "statement")} in the highlighted SQL, one by one`) : "Nothing is selected", inSel, onSelection, inSel.length ? "⌘↵" : undefined)}
-          {item("Checked statements", checked.length ? `${plural(checked.length, "statement")}: ${nums(checked)}` : "Click statement numbers in the gutter to check them", checked, onChecked)}
-          {item("Entire script", all.length ? `${plural(all.length, "statement")}, in order` : "The editor is empty", all, onAll, "⌘⇧↵")}
+          {item("Checked Statements", checked.length ? `${plural(checked.length, "statement")}: ${nums(checked)}` : "Click statement numbers in the gutter to check them", checked, onChecked)}
+          {item("Entire Script", all.length ? `${plural(all.length, "statement")}, in order` : "The editor is empty", all, onAll, "⌘⇧↵")}
           <hr />
           <div className="rm-head">Run Script · the script controls its own commits</div>
-          {item("Entire script…", all.length ? `${plural(all.length, "statement")}, exactly as written` : "The editor is empty", all, () => onScript(false))}
+          {item("Entire Script…", all.length ? `${plural(all.length, "statement")}, exactly as written` : "The editor is empty", all, () => onScript(false))}
           {item("Selected SQL…", inSel.length ? `${plural(inSel.length, "statement")} in the highlighted SQL` : "Nothing is selected", inSel, () => onScript(true))}
           {checked.length > 0 && (
             <>
               <hr />
               <button className="item" onClick={() => (close(), ed.current?.clearChecks())}>
-                <span className="grow">Clear checks</span>
+                <span className="grow">Clear Checks</span>
               </button>
             </>
           )}
@@ -499,14 +491,14 @@ function stepNote(s: Step): string {
                   : s.res.script && s.res.res.rowCount
                     ? plural(s.res.res.rowCount, "row")
                     : s.res.res.command && s.res.res.command !== s.label ? s.res.res.command : "done"
-                : { pending: "queued", running: "running", ok: "", error: "failed", cancelled: "cancelled", skipped: "skipped", handled: "handled", unknown: "no answer" }[s.status];
+                : { pending: "queued", running: "running", ok: "", error: "failed", cancelled: "canceled", skipped: "not run", handled: "not sent", unknown: "no answer" }[s.status];
   return s.fate ? `${base} · ${FATE[s.fate]}` : base;
 }
 
 /** One statement's chip. Memoized: while a batch runs, only the chips of the statements that changed are drawn again. */
 const Chip = memo(function Chip({ s, i, on, onPick }: { s: Step; i: number; on: boolean; onPick: (i: number) => void }) {
   return (
-    <button role="tab" aria-selected={on} className={`bx-chip ${s.status} ${on ? "on" : ""}`} onClick={() => onPick(i)} data-tip={`Statement ${s.n}${s.ms != null ? ` · ${fmtMs(s.ms)}` : ""}\n${s.sql.slice(0, 300)}`}>
+    <button role="tab" aria-selected={on} className={`bx-chip ${s.status} ${on ? "on" : ""}`} onClick={() => onPick(i)} data-tip={`Statement ${s.n}${s.ms != null ? ` · ${took(s.ms)}` : ""}\n${s.sql.slice(0, 300)}`}>
       <span className={`bx-dot ${s.status}`} />
       <span className="bx-n">{s.n}</span>
       <span className="bx-l">{s.label}</span>
@@ -551,9 +543,9 @@ function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Ba
         <span className="bx-title">{plural(batch.steps.length, "statement")}</span>
         {count("ok") > 0 && <span className="bx-c ok">{count("ok")} succeeded</span>}
         {count("error") > 0 && <span className="bx-c error">{count("error")} failed</span>}
-        {count("cancelled") > 0 && <span className="bx-c cancelled">{count("cancelled")} cancelled</span>}
-        {count("skipped") > 0 && <span className="bx-c skipped">{count("skipped")} skipped</span>}
-        {count("handled") > 0 && <span className="bx-c handled">{count("handled")} handled by Loupe</span>}
+        {count("cancelled") > 0 && <span className="bx-c cancelled">{count("cancelled")} canceled</span>}
+        {count("skipped") > 0 && <span className="bx-c skipped">{count("skipped")} not run</span>}
+        {count("handled") > 0 && <span className="bx-c handled">{count("handled")} not sent</span>}
         {count("unknown") > 0 && <span className="bx-c error">{count("unknown")} without an answer</span>}
         {batch.script && (["committed", "rolledBack", "unknown"] as const).map((f) => {
           const n = fates[f] ?? 0;
@@ -567,14 +559,14 @@ function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Ba
         )}
         {outcome && <TxPill outcome={outcome} />}
         <span className="sql-fill" />
-        <span className="bx-time mono">{live ? <Elapsed since={batch.t0} /> : fmtMs(batch.ms!)}</span>
+        <span className="bx-time mono">{live ? <Elapsed since={batch.t0} /> : took(batch.ms!)}</span>
         <span className="bx-keys" data-tip="Previous and next result">
           <kbd>⌥←</kbd>
           <kbd>⌥→</kbd>
         </span>
       </div>
       {batch.script?.summary && batch.steps.some((s) => s.status !== "ok" || s.fate === "rolledBack") && <div className="bx-summary">{batch.script.summary}</div>}
-      <div className={`bx-prog ${live ? "live" : ""}`} role="progressbar" aria-valuemin={0} aria-valuemax={batch.steps.length} aria-valuenow={done}>
+      <div className={`bx-prog ${live ? "live" : ""}`} role="progressbar" aria-label="Statements finished" aria-valuetext={`${done} of ${plural(batch.steps.length, "statement")} finished`} aria-valuemin={0} aria-valuemax={batch.steps.length} aria-valuenow={done}>
         <i style={{ width: `${(done / batch.steps.length) * 100}%` }} />
       </div>
       <div className="bx-row">
@@ -595,7 +587,7 @@ function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Ba
                   <span className="bx-n">{s.n}</span>
                   <span className="grow bx-l">{s.label}</span>
                   <span className="bx-m">{stepNote(s)}</span>
-                  <span className="bx-m bx-ms">{s.ms != null ? fmtMs(s.ms) : ""}</span>
+                  <span className="bx-m bx-ms">{s.ms != null ? took(s.ms) : ""}</span>
                 </button>
               ))}
             </div>
@@ -608,7 +600,7 @@ function BatchBar({ batch, shown, busy, outcome, onPick, onReveal }: { batch: Ba
         <span className="bx-sql mono" title={shown.sql}>
           {shown.sql.replace(/\s+/g, " ")}
         </span>
-        {shown.ms != null && <span className="dim">{fmtMs(shown.ms)}</span>}
+        {shown.ms != null && <span className="dim">{took(shown.ms)}</span>}
         {shown.pending && (
           <span className="wm-pill warn" data-tip={PENDING_NOTE}>
             Pending changes
@@ -626,6 +618,7 @@ const PILL: Record<string, [string, string]> = {
   uncommitted: ["warn", "Uncommitted"],
   committed: ["ok", "Committed"],
   "rolled back": ["error", "Rolled back"],
+  "not committed": ["warn", "Not committed"],
   unknown: ["error", "Commit outcome unknown"],
 };
 /** Where the transaction behind a result stands. A result is never shown as committed until it is. */
@@ -648,14 +641,14 @@ function StepWait({ step, batch, busy }: { step: Step; batch: Batch; busy: Run |
           ) : step.status === "pending" ? (
             "Queued"
           ) : step.status === "handled" ? (
-            "Handled by Loupe"
+            "Not sent"
           ) : step.status === "unknown" ? (
             "No answer"
           ) : (
             "Not run"
           )}
         </h3>
-        <p>{step.status === "running" ? "Waiting on the server. ⌘. stops it and everything queued after it." : step.status === "pending" ? `Runs after statement ${before?.n ?? "before it"} finishes.` : step.why}</p>
+        <p>{step.status === "running" ? "Waiting on the server. ⌘. stops it and everything queued after it." : step.status === "pending" ? (before ? `Runs after statement ${before.n} finishes.` : "Runs first.") : step.why}</p>
       </div>
     </div>
   );
@@ -739,6 +732,10 @@ export function SqlView() {
   const tk = txKey(key, tab.id);
   const pending = useTx((s) => s.open[tk] ?? null);
   const outcome = useTx((s) => (res?.kind === "batch" && res.batch.tx ? txOutcome(s, res.batch.tx) : null));
+  const txId = res?.kind === "batch" ? res.batch.tx : undefined;
+  const ended = useTx((s) => (txId ? s.ended[txId] : undefined));
+  // How a failed transaction stands, in the backend's own words (tx.rs finish): "rolled back" only when the server answered ROLLBACK, else "not committed" and what the server does then.
+  const endNote = txId ? (pending?.txId === txId ? "The transaction is still open: nothing in it was committed." : (ended?.message ?? "The transaction ended without a commit.")) : null;
   const [ask, setAsk] = useState<{ pieces: Checked[]; what: Batch["what"] } | null>(null);
   const [scripting, setScripting] = useState<Piece[] | null>(null);
   const [asking, setAsking] = useState(false);
@@ -911,9 +908,9 @@ export function SqlView() {
     return { text: part.text, from: part.from, pieces };
   };
   /** Refuses a set that holds a statement whose boundaries Loupe cannot trust; says which and why. */
-  const refused = (ps: Piece[], what: string) => {
+  const refused = (ps: Piece[]) => {
     const bad = ps.find((p) => p.problem);
-    if (bad) notify(`${what} did not run: statement ${bad.n} — ${bad.problem}`);
+    if (bad) notify(`Nothing ran. Statement ${bad.n} cannot run. ${bad.problem}`);
     return !!bad;
   };
   type Pick = { sql: string; offset: number; many: Piece[] | null };
@@ -921,11 +918,11 @@ export function SqlView() {
   const pickTarget = (): Pick | null => {
     const s = selectionPieces();
     if (s) {
-      if (!s.pieces.length || refused(s.pieces, "The selection")) return null;
+      if (!s.pieces.length || refused(s.pieces)) return null;
       return { sql: s.text, offset: s.from, many: s.pieces.length > 1 ? s.pieces : null };
     }
     const p = pieceAt(ed.current?.pieces() ?? [], ed.current?.caret() ?? 0);
-    if (!p || refused([p], `Statement ${p.n}`)) return null;
+    if (!p || refused([p])) return null;
     return { sql: p.sql, offset: p.from, many: null };
   };
   /** Where a run goes. Reads run read-only as always. Anything else, and anything on a page holding a transaction, is
@@ -940,16 +937,16 @@ export function SqlView() {
   };
   const runCurrent = () => {
     const p = pieceAt(ed.current?.pieces() ?? [], ed.current?.caret() ?? 0);
-    if (p && !refused([p], `Statement ${p.n}`)) runPieces([p], "current");
+    if (p && !refused([p])) runPieces([p], "current");
   };
   const runChecked = () => {
     const ps = ed.current?.checked() ?? [];
     if (!ps.length) return notify("No statements are checked. Click a statement's number in the editor's gutter to check it.");
-    if (!refused(ps, "Run Checked")) runPieces(ps, "checked");
+    if (!refused(ps)) runPieces(ps, "checked");
   };
   const runAll = () => {
     const ps = ed.current?.pieces() ?? [];
-    if (ps.length && !refused(ps, "Run All")) runPieces(ps, "all");
+    if (ps.length && !refused(ps)) runPieces(ps, "all");
   };
   /** Explain and Analyze look at one statement: the selection or the statement at the caret. */
   const one = (): Pick | null => {
@@ -983,7 +980,7 @@ export function SqlView() {
       try {
         plan = read(x.raw, sql, x.statement, x.analyzed, x.ms);
       } catch (e) {
-        throw { kind: "db", message: `Could not read this plan: ${(e as Error).message}`, code: null, position: null, detail: x.raw.slice(0, 2000), hint: null } satisfies DbError;
+        throw { kind: "db", message: "Could not read this plan: the server's output is not in a format Loupe understands.", code: null, position: null, detail: `${(e as Error).message}\n\n${x.raw.slice(0, 2000)}`, hint: null } satisfies DbError;
       }
       return { kind: "plan", plan, sql };
     } catch (e) {
@@ -1051,7 +1048,7 @@ export function SqlView() {
     try {
       for (let i = 0; i < b.steps.length; i++) {
         const s = b.steps[i];
-        if (!stop && stopped.has(tk)) stop = "Not run: the batch was cancelled.";
+        if (!stop && stopped.has(tk)) stop = "Not run: the batch was canceled.";
         if (stop) {
           s.status = "skipped";
           s.why = stop;
@@ -1080,16 +1077,19 @@ export function SqlView() {
           if (tx) patchOpen(k, (p) => ({ ...countInto(p, s.sql, out.tx), ...(pieces[i].risk ? { risks: [...p.risks, pieces[i].risk!] } : {}) }));
         } else if (out.kind === "error" && out.err.kind === "cancelled") {
           s.status = "cancelled";
-          stop = tx ? "Not run: the run was cancelled, which rolled the transaction back." : "Not run: the batch was cancelled.";
+          stop = tx ? "Not run: the run was canceled, and the transaction ended without a commit." : "Not run: the batch was canceled.";
         } else {
           s.status = "error";
-          stop = tx ? `Not run: statement ${s.n} failed, which rolled the transaction back.` : `Not run: statement ${s.n} failed, and a batch stops at the first error.`;
+          const kind = out.kind === "error" ? out.err.kind : null;
+          stop = !tx ? `Not run: statement ${s.n} failed, and a batch stops at the first error.` : kind === "connection" ? "Not run: the connection was lost, so the transaction was not committed." : kind === "timeout" ? `Not run: statement ${s.n} timed out, so the transaction was not committed.` : kind === "busy" ? "Not run: another statement is still running in this transaction, which stays open." : `Not run: statement ${s.n} failed, which rolled the transaction back.`;
           markError(id, out, s.from);
         }
         // In a transaction, every failure but "busy" ended it (the backend rolled it back before answering): it leaves
-        // `open` now, so the next run begins a new one even if the "tx-ended" event has not arrived yet.
+        // `open` now, so the next run begins a new one even if the "tx-ended" event has not arrived yet. The backend's own
+        // message (tx.rs finish) replaces this one; until it arrives, "rolled back" is said only where the server did it.
         if (tx && out.kind === "error" && out.err.kind !== "busy") {
-          settle({ txId: tx, connId: conn.id, outcome: "rolled back", reason: out.err.kind === "cancelled" ? "cancelled" : "error", message: "Rolled back." }, false);
+          const sure = out.err.kind === "db" || out.err.kind === "input" || out.err.kind === "cancelled";
+          settle({ txId: tx, connId: conn.id, outcome: "rolled back", reason: out.err.kind === "cancelled" ? "cancelled" : "error", message: sure ? "Rolled back." : NOT_CONFIRMED }, false);
         }
         view.touch(i);
       }
@@ -1119,7 +1119,7 @@ export function SqlView() {
       const open = useTx.getState().open[tk];
       // A MySQL DELIMITER line is the mysql client's, not SQL: Smart Run sends statements only, Run Script follows it.
       const sendable = ps.filter((p) => !p.directive);
-      const checks = sendable.length ? await api.writeCheck(conn.id, sendable.map((p) => p.sql), target, open ? open.statements : null, open ? open.txId : null).catch((e) => (notify(`Could not check these statements: ${isDbError(e) ? e.message : String(e)}`), null)) : [];
+      const checks = sendable.length ? await api.writeCheck(conn.id, sendable.map((p) => p.sql), target, open ? open.statements : null, open ? open.txId : null).catch((e) => (notify(`Could not check these statements, so nothing ran: ${isDbError(e) ? e.message : String(e)}`), null)) : [];
       if (!checks) return;
       let j = 0;
       const pieces: Checked[] = ps.map((p) => (p.directive ? { ...p, write: false, vars: false, temp: false, refused: DIRECTIVE } : { ...p, ...checks[j++] }));
@@ -1232,7 +1232,7 @@ export function SqlView() {
   /** Opens Run Script's confirmation for the whole text, or the selected SQL. */
   const askScript = (selection: boolean) => {
     const ps = selection ? selectionPieces()?.pieces : ed.current?.pieces();
-    if (!ps?.length || refused(ps, "Run Script")) return;
+    if (!ps?.length || refused(ps)) return;
     setScripting(ps);
   };
 
@@ -1337,7 +1337,7 @@ export function SqlView() {
         useStore.getState().set({ sqlText: f.text, sqlName: f.name, sqlDb: tab.db ?? "" });
         useStore.getState().openPage({ ws: "sql" }, { reuse: false });
       }
-      if (paths.length > 1) notify(`Opened ${f.name}. Files open one at a time; the other ${paths.length - 1} were left alone.`);
+      if (paths.length > 1) notify(`Opened ${f.name}. Files open one at a time; ${paths.length === 2 ? "the other file was" : `the other ${paths.length - 1} files were`} left alone.`);
     } catch (e) {
       notify(isDbError(e) ? e.message : String(e));
     }
@@ -1430,7 +1430,7 @@ export function SqlView() {
           </button>
         ) : (
           <>
-            <button className="btn outline" onClick={() => void run("explain")} data-tip="Show the plan the database would use. Nothing runs.  ⌘E">
+            <button className="btn outline" onClick={() => void run("explain")} data-tip="Show the plan the database would use. Nothing runs.">
               <TreeStructure size={12} />
               Explain
               <kbd>⌘E</kbd>
@@ -1439,7 +1439,7 @@ export function SqlView() {
               <Gauge size={12} />
               Analyze…
             </button>
-            <RunButton st={st} ed={ed} engine={conn.engine} onRun={runDefault} onCurrent={runCurrent} onSelection={() => { const s = selectionPieces(); if (s && s.pieces.length && !refused(s.pieces, "The selection")) runPieces(s.pieces.length === 1 ? [{ ...s.pieces[0], sql: s.text, from: s.from }] : s.pieces, "selection"); }} onChecked={runChecked} onAll={runAll} onScript={askScript} />
+            <RunButton st={st} ed={ed} engine={conn.engine} onRun={runDefault} onCurrent={runCurrent} onSelection={() => { const s = selectionPieces(); if (s && s.pieces.length && !refused(s.pieces)) runPieces(s.pieces.length === 1 ? [{ ...s.pieces[0], sql: s.text, from: s.from }] : s.pieces, "selection"); }} onChecked={runChecked} onAll={runAll} onScript={askScript} />
           </>
         )}
       </header>
@@ -1538,12 +1538,12 @@ export function SqlView() {
             <div className="sql-empty">
               <div>
                 <span className="label">Results</span>
-                <h3>{err.err.kind === "cancelled" ? `Cancelled after ${fmtMs(err.ms)}` : `Timed out after ${fmtMs(TIMEOUT_MS)}`}</h3>
+                <h3>{err.err.kind === "cancelled" ? `Canceled after ${took(err.ms)}` : `Timed out after ${took(TIMEOUT_MS)}`}</h3>
                 <p>
                   {err.err.kind === "cancelled"
                     ? "The query was stopped before it finished. No rows were returned."
-                    : "The query ran past the time limit and was stopped. Narrow it with a where clause or a smaller limit."}
-                  {res?.kind === "batch" && res.batch.tx && " The transaction was rolled back: nothing it changed was kept."}
+                    : "The query ran past the time limit and was stopped. Narrow it with a WHERE clause or a smaller LIMIT."}
+                  {endNote && ` ${endNote}`}
                 </p>
               </div>
             </div>
@@ -1579,10 +1579,10 @@ export function SqlView() {
                   >
                     Run it in a transaction
                   </button>{" "}
-                  you review, then commit or roll back.
+                  you review, then Commit or Roll Back.
                 </p>
               )}
-              {res?.kind === "batch" && res.batch.tx && <p className="wm-rolled">The transaction was rolled back: nothing it changed was kept.</p>}
+              {endNote && <p className="wm-rolled">{endNote}</p>}
             </div>
           )}
 
@@ -1609,15 +1609,15 @@ export function SqlView() {
                     </>
                   ) : (
                     <>
-                      {ok.table.columns.length ? `${grouped(ok.rows.length)} ${ok.rows.length === 1 ? "row" : "rows"}${ok.tx?.write ? " returned" : ""}` : ok.tx ? "no rows returned" : `${grouped(ok.res.rowCount)} ${ok.res.rowCount === 1 ? "row" : "rows"}`} · {fmtMs(ok.res.ms)}
+                      {ok.table.columns.length ? `${plural(ok.rows.length, "row")}${ok.tx?.write ? " returned" : ""}` : ok.tx ? "no rows returned" : plural(ok.res.rowCount, "row")} · {took(ok.res.ms)}
                       {ok.res.hasMore && (
                         <span className="sql-more">
                           {" "}
-                          · First {grouped(ok.res.cap)} rows · {ok.res.explicitLimit ? `safety cap ${grouped(ok.res.cap)}` : "default limit"}
+                          · First {plural(ok.res.cap, "row")} · {ok.res.explicitLimit ? "safety cap" : "default limit"}
                           {!ok.res.explicitLimit && (
                             <>
                               {" "}
-                              <button className="link" onClick={() => set({ settingsOpen: true })} data-tip="Change the default row limit in Settings">
+                              <button className="link" onClick={() => set({ settingsOpen: true })} data-tip="Change the default row limit in Settings" aria-label="Change the default row limit">
                                 Change
                               </button>
                             </>
@@ -1641,11 +1641,11 @@ export function SqlView() {
                     {pane === "results" ? (
                       <>
                         <kbd>↑↓</kbd> rows {ok.keyed && <><kbd>↵</kbd> inspect </>}
-                        <kbd>esc</kbd> editor
+                        <kbd>Esc</kbd> editor
                       </>
                     ) : (
                       <>
-                        <kbd>esc</kbd> to results
+                        <kbd>Esc</kbd> to results
                       </>
                     )}
                   </span>
@@ -1653,7 +1653,7 @@ export function SqlView() {
                 {!rbusy && ok.table.columns.length > 0 && <ExportMenu gridKey={gridKey} table={ok.table} rows={shown} source={ok.tx || ok.script ? null : { kind: "sql", sql: ok.sql, database: ok.database }} name={`${tab.name || "query"}${step ? ` statement ${step.n}` : ""}`} />}
                 {!rbusy && ok.from && (
                   <button className="btn outline" onClick={() => useStore.getState().openPage({ ws: "browse", table: ok.from!.id, pk: null })}>
-                    Open in Browser
+                    Browse rows
                     <ArrowSquareOut size={12} />
                   </button>
                 )}
@@ -1701,9 +1701,9 @@ export function SqlView() {
                           ? FATE_TEXT[step.fate]
                           : ok.table.columns.length
                             ? "The query ran and returned no rows."
-                            : `${grouped(ok.res.rowCount)} ${ok.res.rowCount === 1 ? "row" : "rows"} reported by ${conn.version}.`
+                            : `${plural(ok.res.rowCount, "row")} reported by ${conn.version}.`
                         : ok.tx?.write || ok.tx?.schema
-                        ? { uncommitted: "Not committed. Review it, then Commit or Roll Back in the transaction bar above.", committed: "Committed.", "rolled back": "Rolled back: this change was not kept.", unknown: "The commit's outcome is unknown: check the data in the database." }[outcome ?? "uncommitted"]
+                        ? { uncommitted: "Not committed. Review it, then Commit or Roll Back in the transaction bar above.", committed: "Committed.", "rolled back": "Rolled back: this change was not kept.", "not committed": "Not committed: the server did not confirm the rollback. It discards the transaction when it notices the connection closed.", unknown: "Outcome unknown: COMMIT was sent, but its outcome could not be confirmed. The changes may or may not have been committed. Check the data before running anything again." }[outcome ?? "uncommitted"]
                         : ok.tx?.vars
                           ? VARS_NOTE
                           : ok.tx?.temp
@@ -1712,7 +1712,7 @@ export function SqlView() {
                               ? "It lasts until this transaction ends, on the transaction's own connection: no other query sees it."
                             : ok.table.columns.length
                               ? "The query ran and returned no rows."
-                              : `The command returned no rows. ${grouped(ok.res.rowCount)} ${ok.res.rowCount === 1 ? "row" : "rows"} reported by ${conn.version}.`}
+                              : `The command returned no rows. ${plural(ok.res.rowCount, "row")} reported by ${conn.version}.`}
                     </p>
                     {ok.tx?.write && ok.tx.target === "temporary" && <p>These rows are in a temporary table: Commit and Roll Back discard them, and they do not count as persistent changes.</p>}
                     {ok.tx?.write && ok.tx.target === "unknown" && <p>Which table these rows are in could not be told (a WITH may write several), so they count as persistent changes.</p>}

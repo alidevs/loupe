@@ -13,10 +13,10 @@ export function Row({ label, hint, children }: { label: string; hint?: ReactNode
   );
 }
 
-/** A segmented choice. `disabled` lists the values that cannot be picked now. */
-export function Seg<T extends string | number>({ value, options, onChange, label, disabled = [], className }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; label: string; disabled?: readonly T[]; className?: string }) {
+/** A segmented choice. `disabled` lists the values that cannot be picked now; `describedBy` is the id of the text that says why. */
+export function Seg<T extends string | number>({ value, options, onChange, label, disabled = [], className, describedBy }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void; label: string; disabled?: readonly T[]; className?: string; describedBy?: string }) {
   return (
-    <div className={className ? `seg ${className}` : "seg"} role="radiogroup" aria-label={label}>
+    <div className={className ? `seg ${className}` : "seg"} role="radiogroup" aria-label={label} aria-describedby={describedBy}>
       {options.map(([v, text]) => (
         <button key={String(v)} role="radio" aria-checked={v === value} data-v={String(v)} disabled={disabled.includes(v)} className={v === value ? "on" : ""} onClick={() => onChange(v)}>
           {text}

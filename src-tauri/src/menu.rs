@@ -2,14 +2,14 @@
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-/// The menu bar. Settings, Query History and Close Tab only tell the UI (event "menu", payload "settings",
+/// The menu bar. Settings, Query History and Close Page only tell the UI (event "menu", payload "settings",
 /// "history" or "close-page"); everything else is a predefined native item, so Copy, Paste and Select All keep
 /// working inside inputs and the SQL editor. Edit has no Spelling or Substitutions submenu on purpose.
-/// ⌘W closes the workspace tab in front, as in a browser; ⇧⌘W closes the window.
+/// ⌘W closes the page in front, as in a browser; ⇧⌘W closes the window.
 pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let settings = MenuItem::with_id(app, "settings", "Settings\u{2026}", true, Some("CmdOrCtrl+,"))?;
     let history = MenuItem::with_id(app, "history", "Query History", true, Some("CmdOrCtrl+Y"))?;
-    let close_page = MenuItem::with_id(app, "close-page", "Close Tab", true, Some("CmdOrCtrl+W"))?;
+    let close_page = MenuItem::with_id(app, "close-page", "Close Page", true, Some("CmdOrCtrl+W"))?;
     let close_window = MenuItem::with_id(app, "close-window", "Close Window", true, Some("CmdOrCtrl+Shift+W"))?;
     // Not the predefined Quit: that one terminates at once, and quitting with transactions open asks first (lib.rs run).
     let quit = MenuItem::with_id(app, "quit", "Quit Loupe", true, Some("CmdOrCtrl+Q"))?;
@@ -98,3 +98,26 @@ pub fn disable_text_assistance() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn disable_text_assistance() {}
+
+/// The Mac's region format (System Settings › General › Language & Region), for dates and times in the interface:
+/// `AppleLocale` as macOS writes it ("en_US", "en_GB@rg=sazzzz") and whether the 12- or 24-hour clock was forced.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Region {
+    locale: Option<String>,
+    force24: bool,
+    force12: bool,
+}
+
+#[tauri::command]
+pub fn region_format() -> Region {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSString, NSUserDefaults};
+        let d = NSUserDefaults::standardUserDefaults();
+        let locale = d.stringForKey(&NSString::from_str("AppleLocale")).map(|s| s.to_string());
+        Region { locale, force24: d.boolForKey(&NSString::from_str("AppleICUForce24HourTime")), force12: d.boolForKey(&NSString::from_str("AppleICUForce12HourTime")) }
+    }
+    #[cfg(not(target_os = "macos"))]
+    Region { locale: None, force24: false, force12: false }
+}

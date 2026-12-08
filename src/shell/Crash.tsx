@@ -44,7 +44,7 @@ function Crash({ report, retry }: { report: CrashReport; retry: () => void }) {
             Reload Loupe
           </button>
         </div>
-        {warning && <p className="crash-warn">{warning}</p>}
+        {warning && <p className="crash-warn">{warning.text}</p>}
       </div>
     </div>
   );

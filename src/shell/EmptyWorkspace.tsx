@@ -32,16 +32,15 @@ export function EmptyWorkspace() {
   return (
     <div className="ew">
       <div className="ew-in">
-        <span className="label">Workspace</span>
-        <h2 className="ew-title">No workspace open</h2>
+        <h2 className="ew-title">No pages open</h2>
         <p className="ew-note">
-          Every query and table in <b>{conn.name}</b> is closed. The connection to <span className="mono">{db.name}</span> stays open.
+          Every page in <b>{conn.name}</b> is closed. The connection to <span className="mono">{db.name}</span> stays open.
         </p>
         <div className="ew-acts">
           <button className="ew-act" onClick={() => openWorkspace("sql")}>
             <Code size={16} />
             <span className="ew-act-t">
-              <b>New SQL Query</b>
+              <b>New query</b>
               <span>Write and run SQL, or explain its plan.</span>
             </span>
             <kbd>⌘2</kbd>
@@ -58,7 +57,7 @@ export function EmptyWorkspace() {
         {choosing && (
           <div className="ew-pick">
             <label className="field">
-              <input autoFocus placeholder="Filter tables" value={q} onChange={(e) => (setQ(e.target.value), setHot(0))} onKeyDown={onKey} aria-controls="ew-list" />
+              <input autoFocus aria-label="Filter tables" placeholder="Filter tables" value={q} onChange={(e) => (setQ(e.target.value), setHot(0))} onKeyDown={onKey} aria-controls="ew-list" />
             </label>
             <div className="ew-list" id="ew-list" role="listbox" ref={list}>
               {tables.map((t, i) => (
@@ -71,7 +70,7 @@ export function EmptyWorkspace() {
                   <span className="ct mono dim">{t.estimate == null ? "" : count(t.estimate)}</span>
                 </button>
               ))}
-              {!tables.length && <div className="ew-none dim">No table matches.</div>}
+              {!tables.length && <div className="ew-none dim">Nothing matches “{q.trim()}”.</div>}
             </div>
           </div>
         )}

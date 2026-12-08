@@ -5,8 +5,16 @@
 import assert from "node:assert/strict";
 import type { DbError, TimelineFetch } from "../src/data/api";
 import type { Database, ForeignKey, Table } from "../src/data/model";
-import { AUTO_DEPTH, comparableTimes, orderKnown, orderTimes, coverage, eventsOf, isJunction, lifecycleMeaning, meaning, pathText, pathTo, placer, summarize, entityName, wallToEpoch, type TEvent } from "../src/timeline/discover";
-import { cancel, ensure, explore, more, start, timelineKey, useTimelines, type Fetcher } from "../src/timeline/run";
+import type { TEvent } from "../src/timeline/discover";
+import type { Fetcher } from "../src/timeline/run";
+// discover.ts reaches settings.ts through format.ts, which touches window and localStorage on load: stub them first (see activity-check.ts).
+Object.assign(globalThis, {
+  window: { matchMedia: () => ({ matches: false, addEventListener() {} }), addEventListener() {} },
+  document: { documentElement: { dataset: {}, classList: { add() {}, remove() {} } } },
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+});
+const { AUTO_DEPTH, comparableTimes, orderKnown, orderTimes, coverage, eventsOf, isJunction, lifecycleMeaning, longDay, meaning, pathText, pathTo, placer, summarize, entityName, wallToEpoch } = await import("../src/timeline/discover");
+const { cancel, ensure, explore, more, start, timelineKey, useTimelines } = await import("../src/timeline/run");
 
 type Col = [name: string, kind?: string, type?: string];
 const T = (name: string, cols: Col[], pk: string[], fks: [string, string[], string, string[]][] = [], opt: { estimate?: number; noIndex?: string[][]; schema?: string } = {}): Table => {
@@ -333,4 +341,9 @@ assert.ok(comparableTimes(myRow[0], myRow[1]) && !comparableTimes(myRow[1], myRo
 assert.deepEqual(myRow.map((x) => x.uncertain), [false, false, false], "no instant to be unsure against, and ranges apart");
 // Microseconds order.
 assert.deepEqual(lo([["b", "2026-01-01 00:00:00.000002+00", "zoned"], ["a", "2026-01-01 00:00:00.000001+00", "zoned"]]).map((x) => x.item), ["a", "b"]);
+// Counts agree with their nouns; a day is written the way the Mac's region writes it.
+assert.deepEqual(coverage([{ ...step("applications"), status: "done", dropped: 1 }], false, 0).gaps, ["applications.user_id: 1 source record skipped"]);
+assert.deepEqual(coverage([{ ...step("applications"), status: "done", dropped: 3 }], false, 0).gaps, ["applications.user_id: 3 source records skipped"]);
+assert.equal(longDay("2025-10-12", true, true), "Sunday, October 12, 2025");
+assert.equal(longDay("2025-10-12", false), "October 12");
 console.log(`timeline-check: ok (${calls.length} statements)`);

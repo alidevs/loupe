@@ -5,7 +5,7 @@ import { KEY, referencing, tableById, titleOf } from "../data/model";
 import { api, requestId, type DbError } from "../data/api";
 import { useRecord, useRefTitle } from "../data/live";
 import { copy, INSPECTOR_WIDTH, useDb, useStore } from "../store";
-import { duration, grouped, relative, timeParts } from "../lib/format";
+import { duration, grouped, plural, relative, timeParts } from "../lib/format";
 import { diff, isObj } from "../lib/json";
 import { startDrag } from "../ui/drag";
 import { Cell, KindIcon, Null, Tag, Uuid } from "../ui/Value";
@@ -115,12 +115,12 @@ function Lifecycle({ db, t, row }: { db: Database; t: Table; row: Row }) {
           })}
         </ol>
       ) : (
-        <p className="life-empty">None of this record's {cols.length} lifecycle times are set.</p>
+        <p className="life-empty">Every lifecycle column of this record is NULL.</p>
       )}
       {unset.length > 0 && (
         <>
           <button className="life-more" onClick={() => setOpen(!open)} aria-expanded={open}>
-            {open ? "Hide" : "Show"} {unset.length} unset {unset.length === 1 ? "field" : "fields"}
+            {open ? "Hide" : "Show"} {plural(unset.length, "NULL column")}
           </button>
           {open && (
             <div className="nulls-line life-unset">
@@ -213,7 +213,7 @@ function Parent({ db, t, fk, row }: { db: Database; t: Table; fk: ForeignKey; ro
 /** A field value in the inspector's room: ids in full, instants with their zone reading, empty text said plainly. */
 function FieldValue({ engine, col, v }: { engine: Database["engine"]; col: Column; v: unknown }) {
   if (v == null) return <Null />;
-  if (v === "") return <span className="v-empty">empty</span>;
+  if (v === "") return <span className="v-empty">empty string</span>;
   if (col.kind === "uuid") return <Uuid v={String(v)} full />;
   // The same reading as Lifecycle: date and time, then the zone, or "no zone" for a clock reading stored without one.
   if (col.kind === "time" || col.kind === "date") {
@@ -277,12 +277,12 @@ const COUNT_MS = 5000;
 
 type Counted = { count: number; capped: boolean } | { error: DbError } | "skipped";
 
-function CountText({ res }: { res: Counted | undefined }) {
+function CountText({ res, why }: { res: Counted | undefined; why?: string }) {
   if (res === undefined) return <span className="ref-n pending">…</span>;
-  if (res === "skipped") return <span className="ref-n dim">not counted</span>;
+  if (res === "skipped") return <span className="ref-n dim" data-tip={why}>not counted</span>;
   if ("error" in res)
     return (
-      <span className="ref-n dim" data-tip={res.error.kind === "timeout" ? "The server did not finish counting in time" : res.error.message}>
+      <span className="ref-n dim" data-tip={res.error.kind === "timeout" ? "The server did not finish counting in time." : res.error.message}>
         {res.error.kind === "timeout" ? "took too long" : "not counted"}
       </span>
     );
@@ -351,12 +351,12 @@ function ReferencedBy({ db, t, row }: { db: Database; t: Table; row: Row }) {
               {tableLabel(db, r.table)}
               <span className="dim">.{cols}</span>
             </span>
-            <CountText res={res} />
+            <CountText res={res} why={r.state === "skip" ? "Not counted: JSON and array keys cannot be matched exactly." : `Past the ${MAX_COUNTED} counted at once.`} />
             {!off && <ArrowUpRight size={12} weight="bold" className="ref-go" />}
           </button>
         );
       })}
-      {more > 0 && <p className="ref-note">Counted the first {asked.length} of {asked.length + more} relationships. Open the others from their tables.</p>}
+      {more > 0 && <p className="ref-note">Counted the first {asked.length} of {asked.length + more} relationships. The rest can still be opened without a count.</p>}
     </section>
   );
 }
@@ -421,10 +421,10 @@ export function Inspector({ t, pk }: { t: Table; pk: string }) {
               Timeline
             </button>
           )}
-          <button className="btn icon" onClick={() => copy(JSON.stringify(Object.fromEntries(Object.entries(row).filter(([k]) => k !== KEY)), null, 2), "Copied record as JSON")} data-tip="Copy record as JSON">
+          <button className="btn icon" onClick={() => copy(JSON.stringify(Object.fromEntries(Object.entries(row).filter(([k]) => k !== KEY)), null, 2), "Copied record as JSON")} data-tip="Copy record as JSON" aria-label="Copy record as JSON">
             <Copy size={13} />
           </button>
-          <button className="btn icon" onClick={() => set({ inspector: false })} data-tip="Hide inspector  ⌘I">
+          <button className="btn icon" onClick={() => set({ inspector: false })} data-tip="Hide inspector  ⌘I" aria-label="Hide inspector">
             <SidebarSimple size={14} style={{ transform: "scaleX(-1)" }} />
           </button>
         </div>
@@ -462,7 +462,7 @@ export function Inspector({ t, pk }: { t: Table; pk: string }) {
         <ReferencedBy db={db} t={t} row={row} />
         {nulls.length > 0 && (
           <section className="ins-sec">
-            <SecHead label="Null" n={nulls.length} />
+            <SecHead label="NULL columns" n={nulls.length} />
             <div className="nulls-line">
               {nulls.map((c) => (
                 <span key={c.name} className="mono">
@@ -473,7 +473,7 @@ export function Inspector({ t, pk }: { t: Table; pk: string }) {
           </section>
         )}
         <div className="ins-foot dim">
-          {conn.engine === "postgres" ? "PostgreSQL" : "MySQL"} · values as stored
+          {conn.engine === "postgres" ? "PostgreSQL" : "MySQL"}
         </div>
       </div>
     </div>

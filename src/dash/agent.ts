@@ -9,6 +9,7 @@ import { detect, mapFor, recommend, switchViz } from "./detect";
 import { blankDashboard, COLS, INTERVALS, minSize, normalize, overlap, place, PROD_MIN_SECONDS, SIZE, uid, VAR_TYPES, VIZ, type Dashboard, type DashVar, type Viz, type Widget } from "./model";
 import { misfit } from "./shape";
 import { bind, kindOf, rangeDays, refs, varFor, varProblems, type Values } from "./vars";
+import { plural } from "../lib/format";
 
 /** Thrown for anything the agent sent that a dashboard cannot hold; the message goes back to the agent as is. */
 class Refused extends Error {}
@@ -334,7 +335,7 @@ export function apply(op: string, current: Dashboard | null, args: Obj, ctx: Ctx
     check(d, ctx.engine, ctx.production);
     const need = resolve(d, content, ctx);
     if (need) return need;
-    return { dashboard: d, summary: `created with ${d.widgets.length} widget${d.widgets.length === 1 ? "" : "s"} and ${d.variables.length} variable${d.variables.length === 1 ? "" : "s"}`, widgets: d.widgets.map((w) => w.id), warnings: d.widgets.flatMap(hints) };
+    return { dashboard: d, summary: `created with ${plural(d.widgets.length, "widget")} and ${plural(d.variables.length, "variable")}`, widgets: d.widgets.map((w) => w.id), warnings: d.widgets.flatMap(hints) };
   }
   const d = structuredClone(current ?? no("No such dashboard."));
   d.widgets = d.widgets.map(normalize);
@@ -368,7 +369,7 @@ export function apply(op: string, current: Dashboard | null, args: Obj, ctx: Ctx
           for (let hit = settled.filter((s) => overlap(s.at, w.at)); hit.length; hit = settled.filter((s) => overlap(s.at, w.at))) w.at = { ...w.at, y: Math.max(...hit.map((s) => s.at.y + s.at.h)) };
           settled.push(w);
         }
-        parts.push(`layout of ${moves.length} widget${moves.length === 1 ? "" : "s"}`);
+        parts.push(`layout of ${plural(moves.length, "widget")}`);
       }
       if (args.arrange != null && bool(args.arrange, "arrange")) {
         const order = args.order != null ? list(args.order, "order").map(widget) : [];

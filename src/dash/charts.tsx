@@ -9,7 +9,7 @@ import { CanvasRenderer } from "echarts/renderers";
 import type { DashResult } from "../data/api";
 import { Null } from "../ui/Value";
 import { approx, axisNum, axisTime, dec, decAdd, fmtNum, fmtTime, utcLabels, type NumOpts } from "./format";
-import type { Widget } from "./model";
+import { aggWord, type Widget } from "./model";
 import { bins, boxes, cells, days, kpiChange, roleIn, shape, tiles, type Bins, type Boxes, type Days, type Point, type Shaped, type Tiles } from "./shape";
 
 echarts.use([LineChart, BarChart, PieChart, ScatterChart, HeatmapChart, BoxplotChart, FunnelChart, GaugeChart, TreemapChart, GridComponent, TooltipComponent, LegendComponent, VisualMapComponent, AxisPointerComponent, CalendarComponent, GraphicComponent, CanvasRenderer]);
@@ -292,7 +292,7 @@ function cartesian(ink: Ink, w: Widget, s: Shaped): echarts.EChartsCoreOption {
       const i = slot(list[0]);
       const rows = list.map((p) => ({ color: p.color, name: s.series[p.seriesIndex].name, value: pointText(w, s.series[p.seriesIndex].points[slot(p)]) }));
       const combined = list.reduce((n, p) => Math.max(n, s.series[p.seriesIndex].points[slot(p)]?.rows ?? 0), 0);
-      return tipRows(xText(w, s, i), rows, combined > 1 && w.agg !== "first" ? `${combined} rows combined (${w.agg})` : undefined);
+      return tipRows(xText(w, s, i), rows, combined > 1 && w.agg !== "first" ? `${combined} rows combined (${aggWord(w.agg)})` : undefined);
     },
   };
   const y = valueAxis(ink, w);
@@ -718,7 +718,7 @@ function draw(w: Widget, r: DashResult): Drawn {
     }
     case "boxplot": {
       const b = boxes(w, r);
-      return { build: (ink) => boxplot(ink, w, b), notes: b.notes, empty: b.boxes.length ? null : "No numbers to summarise." };
+      return { build: (ink) => boxplot(ink, w, b), notes: b.notes, empty: b.boxes.length ? null : "No numbers to summarize." };
     }
     case "treemap": {
       const t = tiles(w, r);

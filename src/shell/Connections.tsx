@@ -1,11 +1,12 @@
 import { CaretDown, Check, CheckCircle, DotsThree, MagnifyingGlass, Minus, Plus, WarningCircle, X } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { api, isDbError, requestId, type ConnConfig, type DbError, type Discovered, type Engine, type Environment, type ImportCandidate, type ImportOutcome, type ImportPreview, type SslMode } from "../data/api";
 import { connSig, needsReconnect, useLive, type SessionState } from "../data/live";
 import { connectTab, openConnectionTab } from "../data/tabs";
 import { useLoc, useStore } from "../store";
+import { plural } from "../lib/format";
 import { ENV_LABEL, EnvBadge } from "../ui/Env";
 import { Popover, usePop } from "../ui/Popover";
 import "../styles/connections.css";
@@ -14,10 +15,10 @@ const PORT: Record<Engine, number> = { postgres: 5432, mysql: 3306 };
 const ENGINE_NAME: Record<Engine, string> = { postgres: "PostgreSQL", mysql: "MySQL" };
 const SSL: { mode: SslMode; note: string }[] = [
   { mode: "disable", note: "No encryption." },
-  { mode: "prefer", note: "Encrypt when the server supports it." },
+  { mode: "prefer", note: "Use TLS if the server offers it; otherwise connect without encryption." },
   { mode: "require", note: "Always encrypt; the certificate is not checked." },
-  { mode: "verify-ca", note: "Encrypt and check the certificate against the CA file." },
-  { mode: "verify-full", note: "Also check that the certificate matches the host name." },
+  { mode: "verify-ca", note: "Encrypt and check the certificate against the CA file, or against the certificates macOS trusts if none is chosen." },
+  { mode: "verify-full", note: "As verify-ca, and check that the certificate matches the host name." },
 ];
 const ENVS: Environment[] = ["production", "staging", "local"];
 const LOOPBACK = /^(localhost|127(\.\d{1,3}){3}|\[?::1\]?)$/i;
@@ -122,14 +123,23 @@ export function explainError(e: unknown, where?: { host: string; port: number })
   if (!isDbError(e)) return { title: String(e), detail: null };
   const said = e.message + (e.code ? ` (${e.code})` : "");
   const at = where ? `${where.host}:${where.port}` : "the server";
-  if (e.kind === "keychain") return { title: "The saved password could not be read from the Keychain.", detail: said };
-  if (["28P01", "28000", "1045"].includes(e.code ?? "")) return { title: "The server rejected the user name or password.", detail: said };
-  if (e.kind === "timeout") return { title: `${at} did not answer in time.`, detail: "It may be slow, behind a VPN that is off, or not listening on this port." };
+  if (e.kind === "keychain") return { title: "Could not access the Keychain.", detail: said };
+  // 28000 also covers a host or role the server does not allow, so only 28P01 and 1045 claim the credentials are wrong.
+  if (e.code === "28P01" || e.code === "1045") return { title: "The server rejected the user name or password.", detail: said };
+  if (e.code === "28000") return { title: "The server refused the sign-in.", detail: said };
+  // A timeout's own message says what timed out and after how long; a guess at why would contradict it.
+  if (e.kind === "timeout") return { title: e.message, detail: null };
   if (e.kind === "connection" && /tls|ssl|certificate|handshake/i.test(e.message)) return { title: "The encrypted (TLS) connection failed.", detail: `${said.replace(/\.?$/, ".")} Check the TLS mode and CA certificate.` };
   if (e.kind === "connection") return { title: `Could not reach ${at}.`, detail: said };
   if (["42501", "1044", "1142", "3D000", "1049"].includes(e.code ?? "")) return { title: e.code === "3D000" || e.code === "1049" ? "That database does not exist on the server." : "The server refused this account access to the database.", detail: said };
   return { title: said, detail: null };
 }
+
+/** A failure as one line: the headline, then the server's own words. */
+const oneLine = (e: unknown, where: { host: string; port: number }) => {
+  const { title, detail } = explainError(e, where);
+  return detail ? `${title} ${detail}` : title;
+};
 
 function Problem({ e, where }: { e: unknown; where?: { host: string; port: number } }) {
   const { title, detail } = explainError(e, where);
@@ -252,7 +262,7 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
             st?.credentials === "new"
               ? `Saved. The new password is in the Keychain; ${saved.name} keeps its current session until you reconnect.`
               : st?.credentials === "cleared"
-                ? `Saved. The credentials changed; ${saved.name} keeps its current session until you reconnect.`
+                ? `Saved. The password was removed; ${saved.name} keeps its current session until you reconnect.`
               : `Saved. ${saved.name} keeps its current session until you reconnect.`,
           );
         return onClose();
@@ -284,6 +294,11 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
       setConfirmDelete(false);
       setBusy(null);
     } catch (e) {
+      // Only its Keychain password is left (live.remove): the connection is gone, so the sheet closes and the toast says why.
+      if (isDbError(e) && e.kind === "keychain") {
+        useStore.getState().notify(e.message);
+        return onClose();
+      }
       setError(e);
       setConfirmDelete(false);
       setBusy(null);
@@ -336,12 +351,12 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
               <span className="cm-dot open" />
               {pending
                 ? newPassword
-                  ? "Connected with the earlier password. Save stores the new one in the Keychain and keeps this session running; it is used from the next connect. Save & Reconnect signs in again with it now."
-                  : "Connected with the previous settings. Save keeps that session running; Save & Reconnect opens a new one with these."
+                  ? "The current session is signed in with the previous password. Save stores the new one in the Keychain and keeps this session running; the new password is used from the next connect. Save & reconnect signs in again with it now."
+                  : "The current session runs with the previous settings. Save keeps it running; Save & reconnect opens a new session with these settings."
                 : "Connected now. Saving the name or environment applies at once; server, database, user and TLS changes apply when you reconnect."}
             </div>
           )}
-          <Section title="Identity">
+          <Section title="General">
             <Labeled label="Name">
               <div className="field">
                 <input {...text} autoFocus={!exists} value={name} onChange={(e) => setName(e.target.value)} placeholder={host.trim() || "Optional"} />
@@ -355,14 +370,19 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
                   ? "Shown in red on the tab and in history. On Production, coding agents cannot write unless you allow them below."
                   : environment
                     ? "Shown on the tab and in history so you always know where you are. It never blocks anything."
-                    : "Choose one to continue. It is shown on the tab and in history."}
+                    : "Choose an environment to save or connect. It appears on the tab and in history."}
               </span>
               {environment === "production" && (
-                <label className="toggle cs-analyze">
-                  <input type="checkbox" checked={allowWrite} onChange={(e) => setAllowWrite(e.target.checked)} />
-                  <span className="tg">{allowWrite && <Check size={9} weight="bold" />}</span>
-                  Let coding agents write here (Loupe MCP): agents can be given Read &amp; write in Settings → AI Access, which still asks you to authenticate. Your own changes in Loupe need no setting.
-                </label>
+                <>
+                  <label className="toggle cs-analyze">
+                    <input type="checkbox" checked={allowWrite} onChange={(e) => setAllowWrite(e.target.checked)} aria-describedby={`agents-${id}`} />
+                    <span className="tg">{allowWrite && <Check size={9} weight="bold" />}</span>
+                    Let coding agents write here
+                  </label>
+                  <span className="cs-note" id={`agents-${id}`}>
+                    Coding agents reach Loupe through Loupe MCP and can then be given Read &amp; write on this connection in Settings → AI Access, which still asks you to authenticate. Your own changes in Loupe need no setting.
+                  </span>
+                </>
               )}
             </div>
           </Section>
@@ -389,7 +409,7 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
               </Labeled>
               <Labeled label="Password" note={exists ? "Saved in the Keychain. Leave empty to keep it." : copyOf ? "Not copied from the original. Enter one to save it for this connection." : "Saved in the macOS Keychain."}>
                 <div className="field">
-                  <input {...text} autoFocus={exists} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={exists ? "••••••••  (unchanged)" : ""} />
+                  <input {...text} autoFocus={exists} type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={exists ? "Unchanged" : ""} />
                 </div>
               </Labeled>
             </div>
@@ -453,7 +473,7 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
           {error != null && <Problem e={error} where={where} />}
           {error != null && kept && (
             <div className="cs-note cs-kept">
-              Your changes are saved{password ? ", including the new password in the Keychain" : ""}. {cfg.name} still runs on its earlier session, signed in with the previous settings; nothing was reconnected. Fix the problem and try Save & Reconnect again, or reconnect later from Connections.
+              Your changes are saved{password ? ", including the new password in the Keychain" : ""}. {cfg.name} keeps its current session, signed in with the previous settings; nothing was reconnected. Fix the problem and try Save & reconnect again, or reconnect later from Connections.
             </div>
           )}
         </div>
@@ -462,12 +482,14 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
             {exists &&
               (confirmDelete ? (
                 <>
-                  <span className="cs-confirm">{live ? `Delete, close its session${tabs ? " and tab" : ""}?` : "Delete this connection?"}</span>
+                  <span className="cs-confirm" role="alert">
+                    Delete <b>{initial?.name ?? cfg.name}</b>?{live ? ` Its session closes${tabs ? " and its tab goes away" : ""}.` : ""} The saved password is removed from the Keychain. This cannot be undone.
+                  </span>
                   <button type="button" className="btn outline cs-danger" disabled={!!busy} onClick={remove}>
                     Delete
                   </button>
-                  <button type="button" className="btn" onClick={() => setConfirmDelete(false)}>
-                    Keep
+                  <button type="button" className="btn" autoFocus onClick={() => setConfirmDelete(false)}>
+                    Cancel
                   </button>
                 </>
               ) : (
@@ -481,17 +503,22 @@ export function ConnectionSheet({ initial, copyOf, onClose }: { initial: ConnCon
               </button>
             )}
           </div>
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="button" className="btn outline" disabled={!valid || !!busy} onClick={() => run("save")}>
-            {busy === "save" ? "Saving…" : "Save"}
-          </button>
-          <button type="button" className="btn primary" disabled={!valid || !!busy} onClick={() => run("connect")}>
-            {busy === "connect" ? "Connecting…" : live ? "Save & Reconnect" : "Save & Connect"}
-          </button>
+          {/* While the delete is being confirmed, its own Delete and Cancel are the only actions: no second Cancel beside them. */}
+          {!confirmDelete && (
+            <>
+              <button type="button" className="btn" onClick={onClose}>
+                Cancel
+              </button>
+              <button type="button" className="btn outline" disabled={!valid || !!busy} onClick={() => run("save")}>
+                {busy === "save" ? "Saving…" : "Save"}
+              </button>
+              <button type="button" className="btn primary" disabled={!valid || !!busy} onClick={() => run("connect")}>
+                {busy === "connect" ? "Connecting…" : live ? "Save & reconnect" : "Save & connect"}
+              </button>
+            </>
+          )}
         </div>
-        <div className="cs-fine">Passwords stay in the macOS Keychain and never appear in messages. Reads run read-only. A change runs in a transaction that waits for your Commit or Roll Back, and on Production asks before it runs and before it commits.</div>
+        <div className="cs-fine">Passwords stay in the macOS Keychain and never appear in messages. Reads run in read-only transactions. A change runs in a transaction that waits for your Commit or Roll Back, and on Production asks before it runs and before it commits.</div>
       </div>
     </div>,
     document.body,
@@ -528,6 +555,7 @@ function DatabaseField({
   const [all, setAll] = useState(false);
   const [hot, setHot] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
+  const noteId = useId();
   // A list read with other settings no longer describes this server.
   const key = JSON.stringify([cfg.engine, cfg.host, cfg.port, cfg.user, cfg.ssl, cfg.sslRootCert]);
 
@@ -590,15 +618,16 @@ function DatabaseField({
           <div className="field">
             <input {...text} className="mono" aria-label="Database" value={value} onChange={(e) => onChange(e.target.value)} placeholder={pg ? "postgres" : "Optional"} />
           </div>
-          <button type="button" className="btn outline" disabled={!ready} onClick={() => (open ? stop() : void browse())} aria-expanded={open} data-tip={ready ? undefined : "Enter the host, port and user first"}>
+          <button type="button" className="btn outline" disabled={!ready} onClick={() => (open ? stop() : void browse())} aria-expanded={open} aria-describedby={ready ? undefined : noteId}>
             <MagnifyingGlass size={12} /> {open ? "Close list" : "Browse databases"}
           </button>
         </div>
-        <span className="cs-note">
+        <span className="cs-note" id={noteId}>
           {pg
-            ? "The database this connection opens. Its schemas are chosen in the sidebar, not here. Leave empty for postgres."
+            ? "The database this connection opens. Its schemas are chosen in the sidebar, not here. Leave empty to use postgres."
             : "Unqualified table names resolve here. Leave empty to open the first database the account can see."}{" "}
           Browsing connects once with the settings above, reads only the list, and changes nothing.
+          {!ready && " Enter the host, port and user first to browse."}
         </span>
       </div>
       {open && (
@@ -607,7 +636,7 @@ function DatabaseField({
             <div className="dbp-msg">
               <span className="spin" aria-hidden />
               <span>
-                Asking {where.host}:{where.port} for its databases…{state.slow && " Still waiting; giving up after 15 seconds."}
+                Asking {where.host}:{where.port} for its databases…{state.slow && " Still waiting; giving up after 15 s."}
               </span>
               <button type="button" className="btn" onClick={stop}>
                 Cancel
@@ -629,7 +658,7 @@ function DatabaseField({
             <div className="dbp-msg">
               <span>The server settings changed since this list was read.</span>
               <button type="button" className="btn outline" onClick={() => void browse()}>
-                Read again
+                Try again
               </button>
             </div>
           )}
@@ -663,7 +692,7 @@ function DatabaseField({
               <div className="dbp-foot">
                 <span className="cs-note">
                   {pg
-                    ? `${found.serverVersion}, read through ${found.via}. ${hidden ? `${hidden} hidden: templates and databases this account has no CONNECT on.` : ""}`
+                    ? `${found.serverVersion}. Read from the ${found.via} database. ${hidden ? `${hidden} hidden: templates and databases this account has no CONNECT on.` : ""}`
                     : found.limited
                       ? `${found.serverVersion}. This account lists only the databases it holds privileges on; the server may have others.`
                       : `${found.serverVersion}.`}
@@ -672,7 +701,7 @@ function DatabaseField({
                   <label className="toggle">
                     <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
                     <span className="tg">{all && <Check size={9} weight="bold" />}</span>
-                    {pg ? "Show all" : "Show system databases"}
+                    {pg ? "Show templates and databases without access" : "Show system databases"}
                   </label>
                 )}
               </div>
@@ -688,7 +717,7 @@ function DatabaseField({
 const STATUS: Record<ImportCandidate["status"], { text: string; tone: string }> = {
   new: { text: "New", tone: "good" },
   existing: { text: "Already saved", tone: "neutral" },
-  duplicate: { text: "Repeated", tone: "neutral" },
+  duplicate: { text: "Duplicate", tone: "neutral" },
   unsupported: { text: "Not supported", tone: "bad" },
 };
 const RESULT: Record<ImportOutcome["result"], { text: string; tone: string }> = {
@@ -696,8 +725,6 @@ const RESULT: Record<ImportOutcome["result"], { text: string; tone: string }> = 
   skipped: { text: "Skipped", tone: "neutral" },
   failed: { text: "Failed", tone: "bad" },
 };
-
-const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 
 function ImportSheet({ path, preview, onClose }: Importing & { onClose: () => void }) {
   const rows = preview.candidates;
@@ -767,7 +794,7 @@ function ImportSheet({ path, preview, onClose }: Importing & { onClose: () => vo
               <span className="dim">
                 {plural(rows.length, "connection")}
                 {count("existing") > 0 && ` · ${count("existing")} already saved`}
-                {count("duplicate") > 0 && ` · ${count("duplicate")} repeated`}
+                {count("duplicate") > 0 && ` · ${count("duplicate")} duplicate`}
                 {count("unsupported") > 0 && ` · ${count("unsupported")} not supported`}
               </span>
             </>
@@ -799,7 +826,7 @@ function ImportSheet({ path, preview, onClose }: Importing & { onClose: () => vo
                     <div className={`im-flag ${r.result === "failed" ? "bad" : r.result === "imported" ? "" : "dim"}`}>{r.message}</div>
                   ) : (
                     <>
-                      {c.matches && <div className="im-flag dim">{c.status === "existing" ? `Already saved as ${c.matches}.` : `Same server, user and database as ${c.matches} above.`}</div>}
+                      {c.matches && <div className="im-flag dim">{c.status === "existing" ? `Already saved as ${c.matches}.` : `Same server, user and database as ${c.matches} earlier in this file.`}</div>}
                       {c.blockers.map((b) => (
                         <div key={b} className="im-flag bad">
                           {b}
@@ -821,7 +848,7 @@ function ImportSheet({ path, preview, onClose }: Importing & { onClose: () => vo
             );
           })}
         </div>
-        {error && <div className="cs-result bad im-error">{error}</div>}
+        {error && <div className="cs-result bad im-error" role="alert">{error}</div>}
         <div className="cs-foot">
           <div className={`cs-left cs-confirm ${!results && missing ? "warn" : ""}`}>
             {results ? "Imported connections are not opened. Connect when you need them." : missing ? `Choose an environment for ${plural(missing, "selected connection")}.` : "Passwords go to the macOS Keychain. Nothing connects during import."}
@@ -859,6 +886,7 @@ export function TabState() {
   const err = s?.status === "error" ? s.error : undefined;
   const connecting = s?.status === "connecting";
   const ask = !!err && needsPassword(err);
+  const why = err ? explainError(err, c) : null;
   const remembered = !!loc.db;
   const retry = () => void connectTab(c.id, { password: pw || null });
   const dbName = loc.db || c.database;
@@ -875,18 +903,21 @@ export function TabState() {
           <p className="wl-note">
             Connecting to {c.host}:{c.port}…
           </p>
-        ) : err ? (
-          <p className="wl-err">{err.kind === "connection" && !/tls|ssl|certificate/i.test(err.message) ? `Could not reach ${c.host}:${c.port}. ${err.message}` : errText(err)}</p>
+        ) : why ? (
+          <p className="wl-err" role="alert">
+            {why.title}
+            {why.detail ? ` ${why.detail}` : ""}
+          </p>
         ) : (
           <p className="wl-note">{remembered ? "This tab is not connected. Reconnect to pick up where you left off. Tabs never reconnect on their own." : "This tab is not connected."}</p>
         )}
         {ask && (
           <div className="wl-pw">
             <div className="field">
-              <input {...text} autoFocus type="password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && retry()} />
+              <input {...text} autoFocus type="password" aria-label="Password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && pw && retry()} />
             </div>
             <button className="btn primary" disabled={!pw || connecting} onClick={retry}>
-              Retry
+              Try again
             </button>
             <span className="wl-note">Used for this session. Edit the connection to save it in the Keychain.</span>
           </div>
@@ -915,7 +946,7 @@ const FILTERS: { id: EnvFilter; label: string }[] = [
   { id: "production", label: "Production" },
   { id: "staging", label: "Staging" },
   { id: "local", label: "Local" },
-  { id: "none", label: "Unassigned" },
+  { id: "none", label: "No environment" },
 ];
 const GROUPS = FILTERS.filter((f): f is { id: Exclude<EnvFilter, "all">; label: string } => f.id !== "all");
 const isLive = (st: SessionState | undefined) => st?.status === "open" || st?.status === "lost" || st?.status === "connecting";
@@ -978,7 +1009,7 @@ export function ConnectionManager({ embedded = false }: { embedded?: boolean }) 
   const count = (f: EnvFilter) => (f === "all" ? configs.length : configs.filter((c) => of(c) === f).length);
   const needle = q.trim().toLowerCase();
   // Search reaches details the cards do not show (database, host, user), so a server can be found by its address.
-  const shown = configs.filter((c) => (env === "all" || of(c) === env) && (!needle || [c.name, c.database, c.host, c.user, c.environment ? ENV_LABEL[c.environment] : "unassigned"].some((s) => s.toLowerCase().includes(needle))));
+  const shown = configs.filter((c) => (env === "all" || of(c) === env) && (!needle || [c.name, c.database, c.host, c.user, c.environment ? ENV_LABEL[c.environment] : "no environment"].some((s) => s.toLowerCase().includes(needle))));
   const connected = configs.filter((c) => sessions[c.id]?.status === "open").length;
   const active = useStore((s) => s.active);
   // All: what is open comes first, then each environment, keeping the saved order inside every group.
@@ -1001,29 +1032,29 @@ export function ConnectionManager({ embedded = false }: { embedded?: boolean }) 
         </div>
         <div className="cm-acts">
           <button className="btn" onClick={() => void importConnections()}>
-            Import…
+            Import connections…
           </button>
           <button className="btn primary" onClick={() => editConnection(null)}>
             <Plus size={12} weight="bold" /> New connection
           </button>
           {!embedded && (
-            <button className="btn icon" onClick={() => set({ manager: false })} aria-label="Back to the workspace" data-tip="Back to the workspace  esc">
+            <button className="btn icon" onClick={() => set({ manager: false })} aria-label="Back to the workspace" data-tip="Back to the workspace  Esc">
               <X size={14} />
             </button>
           )}
         </div>
       </header>
       {!loaded && <div className="wl-note">Loading connections…</div>}
-      {loadError && <div className="wl-err">{errText(loadError)}</div>}
+      {loadError && <div className="wl-err" role="alert">{errText(loadError)}</div>}
       {loaded && configs.length === 0 && !loadError && (
         <div className="cm-empty">
-          <p className="wl-note">Add a PostgreSQL or MySQL server to browse its tables, follow relations and inspect JSON. Reads run read-only; a change waits for your Commit.</p>
+          <p className="wl-note">Add a PostgreSQL or MySQL server to browse its tables, follow relations and inspect JSON. Reads run in read-only transactions; a change waits for your Commit or Roll Back.</p>
           <div className="wl-acts">
             <button className="btn primary" onClick={() => editConnection(null)}>
               New connection
             </button>
             <button className="btn outline" onClick={() => void importConnections()}>
-              Import from Tabularis…
+              Import connections…
             </button>
           </div>
         </div>
@@ -1098,7 +1129,7 @@ function Status({ c, st }: { c: ConnConfig; st: SessionState | undefined }) {
   if (!st)
     return (
       <span className="cm-st idle" data-tip="Not connected">
-        <span className="cm-dot idle" />
+        <span className="cm-dot idle" role="img" aria-label="Not connected" />
       </span>
     );
   if (st.status === "open")
@@ -1115,7 +1146,7 @@ function Status({ c, st }: { c: ConnConfig; st: SessionState | undefined }) {
         Connecting…
       </span>
     );
-  const why = st.error ? explainError(st.error, c).title : undefined;
+  const why = st.error ? oneLine(st.error, c) : undefined;
   return (
     <span className="cm-st bad" data-tip={why}>
       <span className="cm-dot bad" />
@@ -1158,7 +1189,8 @@ function ConnCard({ c, st, current }: { c: ConnConfig; st: SessionState | undefi
       // Closes the session first, then forgets the settings and the Keychain password; its tab goes with it.
       if (!(await useLive.getState().remove(c.id))) (setBusy(false), setConfirm(false));
     } catch (e) {
-      useStore.getState().notify(`Could not delete ${c.name}: ${errText(e)}`);
+      // A Keychain failure after the connection was removed: it is gone, and the message says so (live.remove).
+      useStore.getState().notify(isDbError(e) && e.kind === "keychain" ? e.message : `Could not delete ${c.name}: ${errText(e)}`);
       setBusy(false);
       setConfirm(false);
     }
@@ -1174,7 +1206,7 @@ function ConnCard({ c, st, current }: { c: ConnConfig; st: SessionState | undefi
         <button className="cm-open" onClick={() => void openConnectionTab(c.id)} data-tip={c.name.length > 28 ? c.name : undefined}>
           <span className="cm-nm">{c.name}</span>
         </button>
-        <button className="btn icon cm-more" onClick={pop.open} aria-label={`More for ${c.name}`} aria-haspopup="menu">
+        <button className="btn icon cm-more" onClick={pop.open} aria-label={`Actions for ${c.name}`} aria-haspopup="menu">
           <DotsThree size={16} weight="bold" />
         </button>
       </div>
@@ -1185,9 +1217,9 @@ function ConnCard({ c, st, current }: { c: ConnConfig; st: SessionState | undefi
       {pending && (
         <div className="cm-pending">
           {st?.credentials === "new"
-            ? "New password saved. The session still uses the earlier one until you reconnect."
+            ? "New password saved. The current session still uses the previous one until you reconnect."
             : st?.credentials === "cleared"
-              ? "Credentials changed. The session still uses the earlier sign-in until you reconnect."
+              ? "Password removed. The current session still signs in with the previous one until you reconnect."
               : "Saved changes apply when you reconnect."}{" "}
           <button className="cs-act" disabled={st?.status === "connecting"} onClick={() => void reconnect()}>
             {st?.status === "connecting" ? "Reconnecting…" : "Reconnect now"}
@@ -1196,19 +1228,19 @@ function ConnCard({ c, st, current }: { c: ConnConfig; st: SessionState | undefi
       )}
       {failed != null && (
         <div className="cm-test bad">
-          <WarningCircle size={12} weight="fill" /> Reconnect failed: {explainError(failed, c).title}
-          {st?.status === "open" ? " The earlier session is still running." : ""}
+          <WarningCircle size={12} weight="fill" /> Reconnect failed. {oneLine(failed, c)}
+          {st?.status === "open" ? " The current session is still running." : ""}
         </div>
       )}
       {test === "busy" && <div className="cm-test dim">Testing…</div>}
       {test && test !== "busy" && test.ok && (
         <div className="cm-test ok">
-          <CheckCircle size={12} weight="fill" /> Works · {test.text}
+          <CheckCircle size={12} weight="fill" /> Connection works · {test.text}
         </div>
       )}
       {test && test !== "busy" && !test.ok && (
         <div className="cm-test bad">
-          <WarningCircle size={12} weight="fill" /> {explainError(test.error, c).title}
+          <WarningCircle size={12} weight="fill" /> {oneLine(test.error, c)}
         </div>
       )}
       {confirm && (
@@ -1219,8 +1251,8 @@ function ConnCard({ c, st, current }: { c: ConnConfig; st: SessionState | undefi
           <button className="btn outline cs-danger" disabled={busy} onClick={() => void remove()}>
             Delete
           </button>
-          <button className="btn" disabled={busy} onClick={() => setConfirm(false)}>
-            Keep
+          <button className="btn" autoFocus disabled={busy} onClick={() => setConfirm(false)}>
+            Cancel
           </button>
         </div>
       )}

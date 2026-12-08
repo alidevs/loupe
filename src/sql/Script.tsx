@@ -9,9 +9,9 @@ import { api, type ConnConfig, type ScriptEffect, type ScriptReview } from "../d
 import { EnvBadge } from "../ui/Env";
 import { Banner, Tags, useSheet } from "./WriteMode";
 import type { Piece } from "./scope";
+import { plural } from "../lib/format";
 
 const KIND: Record<ScriptEffect, string> = { read: "Reads", session: "Session", change: "Changes", control: "Transaction" };
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function ScriptConfirm({ conn, database, target, pieces, onRun, onClose }: { conn: ConnConfig; database: string; target: string | null; pieces: Piece[]; onRun: () => void; onClose: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
@@ -86,7 +86,7 @@ export function ScriptConfirm({ conn, database, target, pieces, onRun, onClose }
                 )}
                 {r.autocommit.length > 0 && (
                   <li>
-                    Can't be rolled back: <Tags ns={r.autocommit} /> {r.autocommit.length === 1 ? "commits as it runs" : "commit as they run"}
+                    Cannot be rolled back: <Tags ns={r.autocommit} /> {r.autocommit.length === 1 ? "commits as it runs" : "commit as they run"}
                   </li>
                 )}
                 {directives > 0 && <li>{plural(directives, "DELIMITER line")}: the mysql client's, followed by Loupe and never sent</li>}
@@ -95,7 +95,7 @@ export function ScriptConfirm({ conn, database, target, pieces, onRun, onClose }
                 <p className="mg-banner warn">
                   <WarningCircle size={14} weight="fill" />
                   <span>
-                    <Tags ns={r.destructive} /> {r.destructive.length === 1 ? "removes" : "remove"} data: DROP, TRUNCATE, or DELETE / UPDATE without WHERE.
+                    <Tags ns={r.destructive} /> {r.destructive.length === 1 ? "removes or overwrites" : "remove or overwrite"} data: DROP, TRUNCATE, or DELETE or UPDATE without WHERE.
                   </span>
                 </p>
               )}
@@ -111,7 +111,7 @@ export function ScriptConfirm({ conn, database, target, pieces, onRun, onClose }
                 <p className="mg-banner warn">
                   <WarningCircle size={14} weight="fill" />
                   <span>
-                    MySQL commits implicitly at <Tags ns={r.implicit} />: the open transaction ends there, so START TRANSACTION … COMMIT around {r.implicit.length === 1 ? "it isn't" : "them isn't"} atomic.
+                    MySQL commits implicitly at <Tags ns={r.implicit} />: the open transaction ends there, so START TRANSACTION … COMMIT around {r.implicit.length === 1 ? "it" : "them"} is not atomic.
                   </span>
                 </p>
               )}
@@ -119,12 +119,12 @@ export function ScriptConfirm({ conn, database, target, pieces, onRun, onClose }
                 <p className="mg-banner warn">
                   <WarningCircle size={14} weight="fill" />
                   <span>
-                    The script ends inside the transaction begun at <Tags ns={[open[0]]} />: it's rolled back when the script ends.
+                    The script ends inside the transaction begun at <Tags ns={[open[0]]} />: it is rolled back when the script ends.
                   </span>
                 </p>
               )}
               <ul className="mg-notes">
-                <li>Loupe can't undo what the script commits, and never retries a statement.</li>
+                <li>Loupe cannot undo what the script commits, and never retries a statement.</li>
                 <li>A statement waits at most 30 s for another session's lock.</li>
                 {r.effects.includes("session") && <li>USE, variables and prepared statements last for this run only.</li>}
               </ul>
