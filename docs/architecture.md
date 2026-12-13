@@ -7,7 +7,7 @@ src/                 React UI: browse, sql, dash, drift, plan, timeline, shell (
 src-tauri/src/
   db.rs              sessions, read-only execution, cancellation, exact values (sqlx)
   tx.rs              write transactions (one per query page) and what may run in them
-  script.rs          Run Script: scripts run as written, with the database's own transactions
+  script.rs          SQL run as written, with the database's own transactions (run_plan in lib.rs routes it)
   introspect.rs      catalog reading;  plan.rs  EXPLAIN;  drift/  schema comparison
   dash.rs            dashboard queries with bound variables
   mcp/               Loupe MCP: socket server, bridge, tools, permissions, AI Activity

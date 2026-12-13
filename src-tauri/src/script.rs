@@ -561,9 +561,9 @@ impl Scripts {
 pub fn review_for(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, stmts: &[(u32, String)], tx_open: bool) -> Review {
     let mut r = review(sess.engine(), stmts, &sess.database);
     r.blocked = if tx_open {
-        Some("A Smart Run transaction is open on this connection. Commit or Roll Back it first: a script never runs while one is open, because it could wait on that transaction's locks.".into())
+        Some("A transaction is open on this connection. Commit or Roll Back it, then Run again: this SQL commits as it runs, and must neither commit that transaction nor wait on its locks.".into())
     } else if scripts.running_on(&cfg.id) {
-        Some("A script is already running on this connection.".into())
+        Some("SQL is already running as written on this connection.".into())
     } else {
         None
     };
@@ -747,11 +747,14 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
         return Err(DbError::input("There is nothing to run."));
     }
     let engine = sess.engine();
+    if let Some((n, why)) = lex::corrupts_text_in(engine, stmts) {
+        return Err(DbError::input(format!("Nothing ran. Statement {n}: {why}")));
+    }
     let targets = review(engine, stmts, &sess.database).targets;
     {
         let mut running = scripts.0.lock().unwrap();
         if running.values().any(|c| c == &cfg.id) {
-            return Err(DbError::input("A script is already running on this connection."));
+            return Err(DbError::input("SQL is already running as written on this connection."));
         }
         running.insert(rid.to_string(), cfg.id.clone());
     }
@@ -815,6 +818,14 @@ pub async fn run(scripts: &Scripts, cfg: &ConnConfig, sess: &Session, password: 
                 Ctl::Prepare(_, PrepareFrom::Var(v)) => my_user_var(&killer, pid, v).await,
                 _ => None,
             };
+            // SQL built as the run goes: one that would change the character set stops the run here, before it is prepared.
+            if let Some(why) = text.as_deref().and_then(|t| lex::sql_changes_encoding(engine, t)) {
+                steps[i].status = "failed";
+                steps[i].error = Some(DbError::input(format!("Not run: {why}")));
+                stop = Some(format!("Not run: statement {} would change the character set, and a script stops at its first error.", steps[i].n));
+                send(&steps, Some(i), None, t.in_tx(), &mut journal);
+                continue;
+            }
             // A change inside a MySQL transaction: whether its tables can roll back at all.
             let nontx = match runs {
                 Some(s) if my && effect == Effect::Change && ctl == Ctl::Plain && (t.in_tx() || t.unsure) => my_nontransactional(&killer, &mut engines, s, &cur).await,
@@ -1502,6 +1513,25 @@ mod tests {
     }
 
     #[test]
+    fn adding_columns_removes_no_data() {
+        for (engine, sql) in [
+            ("mysql", "ALTER TABLE ux_db.m1 ADD COLUMN after_shot int"),
+            ("mysql", "alter table t add column c int not null default 0 after b, add index i (c)"),
+            ("mysql", "alter table t add c varchar(20) default 'drop', algorithm=instant"),
+            ("mysql", "alter table t add column dropped_at datetime, drop index old_i, drop foreign key fk, drop primary key, alter column c drop default"),
+            ("mysql", "alter table t add column `drop` int, add constraint fk foreign key (c) references p (id) on delete cascade on update set null"),
+            ("postgres", "alter table t add column c int"),
+            ("postgres", "alter table t add column if not exists c int not null default 1, alter column d drop not null, alter column e drop default, drop constraint t_ck"),
+            ("postgres", "alter table t add column \"drop\" text, alter column f drop expression, alter column g drop identity if exists"),
+        ] {
+            assert!(!destroys(engine, sql), "{engine}: {sql}");
+        }
+        for (engine, sql) in [("mysql", "alter table t add column c int, drop column d"), ("mysql", "alter table t drop d"), ("postgres", "alter table t drop column if exists d"), ("postgres", "alter table t add column c int, drop d")] {
+            assert!(destroys(engine, sql), "{engine}: {sql}");
+        }
+    }
+
+    #[test]
     fn ef_core_idempotent_scripts() {
         // As `dotnet ef migrations script --idempotent` (Pomelo) generates them for an invented bookshop model: every migration step is
         // a procedure created between DELIMITER lines, then called and dropped. Counts as the editor splits them
@@ -2095,5 +2125,39 @@ mod live {
     #[ignore]
     async fn transactions_mysql() {
         transactions("mysql").await;
+    }
+
+    /// The session's character set never leaves UTF-8 through variables: mysqldump's save-and-restore runs and stores
+    /// non-ASCII text intact; a restore from a variable that did not save it, and SQL built at run time that would set
+    /// another character set (read from performance_schema just before PREPARE), stop the run there, after what ran
+    /// before it and with nothing after it.
+    #[tokio::test]
+    #[ignore]
+    async fn character_set_restored_through_variables_mysql() {
+        crate::history::init(std::env::temp_dir().join(format!("loupe-live-script-enc-{}", std::process::id())));
+        admin("mysql", "mysql", &["drop database if exists enc_lab", "drop user if exists enc_run", "create database enc_lab", "create table enc_lab.t (id int primary key, v varchar(10)) engine=InnoDB", "create user enc_run identified by 'enc-run'", "grant all on enc_lab.* to enc_run", "grant select on performance_schema.* to enc_run"]).await;
+        let lab = Lab::new(cfg("mysql", "enc_lab", "enc_run", "local"), "enc-run").await;
+
+        // mysqldump's header and footer around a non-ASCII value.
+        let dump = "/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;\n/*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;\n/*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;\n/*!50503 SET NAMES utf8mb4 */;\nINSERT INTO t VALUES (1, 'é');\n/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;\n/*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;\n/*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;\nINSERT INTO t VALUES (2, 'ü');";
+        let (u, _) = lab.run(dump).await;
+        assert!(statuses(&u).iter().all(|s| *s == "ok"), "{:?}", statuses(&u));
+        assert_eq!(value("mysql", "enc_lab", "select group_concat(hex(v) order by id) from t").await, json!("C3A9,C3BC"), "stored as UTF-8");
+
+        // A restore from a variable holding another character set: refused before anything is sent.
+        let stmts = super::tests::numbered("mysql", "INSERT INTO t VALUES (3, 'x'); SET @cs = 'latin1'; SET character_set_client = @cs; INSERT INTO t VALUES (4, 'ö')");
+        let e = run(&lab.scripts, &lab.cfg, &lab.sess, lab.pw, &lab.reg, &stmts, "refused", 100, None, &|_| {}).await.unwrap_err();
+        assert!(e.message.starts_with("Nothing ran. Statement 3: SET character_set_client = @cs"), "{}", e.message);
+        assert_eq!(value("mysql", "enc_lab", "select count(*) from t where id in (3, 4)").await, json!(0));
+
+        // SQL built at run time that sets another character set: the run stops before PREPARE, nothing after it runs.
+        let (u, _) = lab.run("INSERT INTO t VALUES (5, 'a'); SET @q = CONCAT('SET NA', 'MES latin1'); PREPARE s FROM @q; EXECUTE s; INSERT INTO t VALUES (6, 'ö')").await;
+        assert_eq!(statuses(&u), ["ok", "ok", "failed", "skipped", "skipped"]);
+        let why = u.steps[2].error.as_ref().unwrap().message.clone();
+        assert!(why.starts_with("Not run:") && why.contains("latin1"), "{why}");
+        assert_eq!(value("mysql", "enc_lab", "select group_concat(id order by id) from t where id in (5, 6)").await, json!("5"), "what ran before it is kept; nothing after it ran");
+
+        lab.sess.close().await;
+        admin("mysql", "mysql", &["drop database enc_lab", "drop user enc_run"]).await;
     }
 }

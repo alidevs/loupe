@@ -355,7 +355,7 @@ const STEP_TEXT: Record<ScriptRecord["steps"][number]["status"], string> = { ok:
 const STEP_DOT: Record<ScriptRecord["steps"][number]["status"], string> = { ok: "ok", failed: "bad", cancelled: "bad", unknown: "warn", skipped: "off", pending: "off", running: "warn" };
 const FATE: Record<ScriptFate, string> = { pending: "in transaction", committed: "committed", rolledBack: "rolled back", unknown: "outcome unknown" };
 
-/** Script runs (src-tauri/src/script.rs History): Run Script's, then the Migration Runner's of Loupe 0.14, newest first.
+/** Script runs (src-tauri/src/script.rs History): SQL run as written, then the Migration Runner's of Loupe 0.14, newest first.
  *  The list holds each run's facts only; the selected run is read whole. */
 function ScriptRuns({ needle, connId }: { needle: string; connId: string | null }) {
   const configs = useLive((s) => s.configs);
@@ -426,7 +426,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
                   <EnvBadge env={r.environment} short />
                   <span className="hv-cn">{r.connName}</span>
                 </span>
-                <span className="hv-origin">{r.kind === "migration" ? "Migration Runner" : "Run Script"}</span>
+                <span className="hv-origin">{r.kind === "migration" ? "Migration Runner" : "As written"}</span>
                 <span className="hv-ms mono">{r.finishedAt ? took(r.finishedAt - r.startedAt) : ""}</span>
                 <span className="hv-n mono">{grouped(r.count)}</span>
                 <span className={`hv-dot ${st === "ok" ? "ok" : st === "bad" ? "bad" : "warn"}`} role="img" aria-label={RUN_TEXT[st]} data-tip={RUN_TEXT[st]} />
@@ -437,7 +437,7 @@ function ScriptRuns({ needle, connId }: { needle: string; connId: string | null 
           {!runs?.length && (
             <div className="hv-empty">
               <ClockCounterClockwise size={22} />
-              {error ? <p className="hv-fail">{error}</p> : !runs ? <p>Loading…</p> : needle || connId ? <p>No script runs match these filters.</p> : <p>Scripts you run with Run Script show up here, with what each statement did.</p>}
+              {error ? <p className="hv-fail">{error}</p> : !runs ? <p>Loading…</p> : needle || connId ? <p>No script runs match these filters.</p> : <p>SQL that runs as written, with its own commits, shows up here, with what each statement did.</p>}
             </div>
           )}
         </div>
@@ -461,7 +461,7 @@ function RunDetail({ r, removed }: { r: ScriptRecord; removed: boolean }) {
     <div className="hv-d">
       <div className="hv-dh">
         <span className={`hv-status ${st === "ok" ? "ok" : "bad"}`}>{RUN_TEXT[st]}</span>
-        <span className="hv-origin">{r.kind === "migration" ? "Migration Runner (Loupe 0.14)" : "Run Script"}</span>
+        <span className="hv-origin">{r.kind === "migration" ? "Migration Runner (Loupe 0.14)" : "Ran as written"}</span>
       </div>
       <p className="hv-summary">{r.summary || "Running…"}</p>
       <dl className="hv-facts">

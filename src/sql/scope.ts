@@ -387,7 +387,7 @@ function piecesOf(slots: Slot[], open: Tok | null, lineAt: (pos: number) => numb
 }
 
 /**
- * The statements of an editor's text, for Run Current / Selection / Checked / All and Run Script. Boundaries come from
+ * The statements of an editor's text, for Run Current / Selection / Checked / All. Boundaries come from
  * the dialect tokenizer (strings, quoted names, comments, dollar quotes, MySQL executable comments), MySQL DELIMITER
  * commands and routine bodies (see scanSlots). Where the text ends inside an unterminated token or routine body, the
  * affected statement carries a `problem` instead of a guess. `delim`: the delimiter in effect where the text starts

@@ -55,7 +55,7 @@ onDiscardCheck(confirmDiscard);
 if (typeof window !== "undefined" && "__TAURI_INTERNALS__" in window) {
   void listen("quit-requested", async () => {
     await flushQueries();
-    if (scriptsRunning()) return useStore.getState().notify("A script is running. Cancel it, or let it finish, before quitting Loupe.");
+    if (scriptsRunning()) return useStore.getState().notify("SQL is running as written, with its own commits. Cancel it, or let it finish, before quitting Loupe.");
     if (await confirmDiscard(null, "Quitting Loupe")) await invoke("quit_app");
   });
 }

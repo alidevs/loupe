@@ -718,8 +718,162 @@ fn utf8_charset(name: &str) -> bool {
     n == "default" || n == "utf8mb4" || n == "utf8mb3" || n == "utf8" || n.starts_with("utf8mb4_") || n.starts_with("utf8mb3_") || n.starts_with("utf8_")
 }
 
+/// What every refusal of a character set other than UTF-8 says (corrupts_text finds them by it).
+const NOT_UTF8: &str = "Loupe sends and reads text as UTF-8";
+
 fn not_utf8(what: &str, value: &str) -> String {
-    format!("{what} {value} is refused: Loupe sends and reads text as UTF-8, so under {value} the server would misread every non-ASCII character of the statements after it, and store it misread. Use utf8mb4.")
+    format!("{what} {value}: {NOT_UTF8}, so under {value} the server would misread every non-ASCII character of the statements after it, and store it misread. Use utf8mb4.")
+}
+
+/// A SET that makes the session read and send text in a character set other than UTF-8 (MySQL SET NAMES, CHARACTER
+/// SET, character_set_client / _connection / _results, collation_connection, also inside executable comments;
+/// PostgreSQL client_encoding, SET NAMES): why it would corrupt text. Refused however the SQL runs.
+pub fn corrupts_text(engine: &str, sql: &str) -> Option<String> {
+    let said = if engine == "postgres" { pg_set(sql).and_then(Result::err) } else { my_set(&my_opened(sql)).and_then(Result::err) };
+    said.filter(|m| m.contains(NOT_UTF8))
+}
+
+/// The session's character-set variables (what SET NAMES sets), upper case.
+const CHARSET_VARS: [&str; 4] = ["CHARACTER_SET_CLIENT", "CHARACTER_SET_CONNECTION", "CHARACTER_SET_RESULTS", "COLLATION_CONNECTION"];
+
+/// corrupts_text for a whole run, in order, with what reaches the session's character set through its own variables
+/// and dynamic SQL: a MySQL character-set variable set from a user variable is accepted only when that variable saved
+/// the session's own setting earlier in the run (`SET @old = @@character_set_client`, as mysqldump writes it), and the
+/// session is never set to anything but UTF-8 meanwhile (every such SET is refused); the text a PREPARE takes (a
+/// literal, or what a variable was set to), PostgreSQL set_config(), DO blocks and function bodies are read for a
+/// change of character set. The first statement that would change it, with why.
+pub fn corrupts_text_in(engine: &str, stmts: &[(u32, String)]) -> Option<(u32, String)> {
+    let mut saved: std::collections::HashSet<String> = Default::default();
+    let mut built: std::collections::HashMap<String, String> = Default::default();
+    stmts.iter().find_map(|(n, sql)| {
+        let why = corrupts_text(engine, sql).or_else(|| if engine == "postgres" { pg_dynamic(sql) } else { my_dynamic(sql, &mut saved, &mut built) });
+        why.map(|w| (*n, w))
+    })
+}
+
+/// MySQL: a PREPARE of text that changes the character set, or a character-set variable set from a user variable that
+/// did not save the session's own setting. Keeps track of what each user variable holds (`saved`: the session's own
+/// character set; `built`: its value as written).
+fn my_dynamic(sql: &str, saved: &mut std::collections::HashSet<String>, built: &mut std::collections::HashMap<String, String>) -> Option<String> {
+    if let Some((_, from)) = my_prepare(sql) {
+        let text = match from {
+            PrepareFrom::Text(t) => Some(t),
+            PrepareFrom::Var(v) => built.get(&v).cloned(),
+        };
+        return text.and_then(|t| text_changes_encoding(&t));
+    }
+    let code = my_opened(sql);
+    let p = P::new(&code);
+    let set = p.is_word(0, "SET");
+    let assignment = |k: usize| set && (k == 1 || p.comma(k - 1) || p.is_word(k - 1, "SESSION") || p.is_word(k - 1, "LOCAL"));
+    for i in 0..p.t.len() {
+        // A character-set variable set from a user variable: SET character_set_client = @old.
+        if let Some(w) = p.word(i).filter(|w| CHARSET_VARS.contains(&w.as_str())) {
+            let lhs = assignment(i) || (i >= 2 && p.kind(i - 1) == Some(Kind::Dot)) || (i >= 2 && p.op(i - 1, "@") && p.op(i - 2, "@"));
+            let eq = if p.op(i + 1, ":") && p.op(i + 2, "=") { i + 3 } else if p.op(i + 1, "=") { i + 2 } else { continue };
+            if set && lhs && p.user_var(eq) {
+                let v = p.var_name(eq);
+                if !saved.contains(&v) {
+                    return Some(format!("SET {} = @{v}: Loupe cannot tell which character set @{v} holds, and {NOT_UTF8}. Only a variable that saved the session's own setting earlier in the same SQL (SET @{v} = @@{}) can restore it.", w.to_lowercase(), w.to_lowercase()));
+                }
+            }
+            continue;
+        }
+        // A user variable assigned: SET @v = …, @v := …, … INTO @v (not the second @ of @@name).
+        if !p.user_var(i) || (i > 0 && p.op(i - 1, "@") && p.tight(i - 1)) {
+            continue;
+        }
+        let v = p.var_name(i);
+        let start = if p.op(i + 2, ":") && p.op(i + 3, "=") { Some(i + 4) } else if p.op(i + 2, "=") && assignment(i) { Some(i + 3) } else { None };
+        match start {
+            Some(s) if s < p.t.len() => {
+                let end = value(&p, s, &mut vec![]);
+                let raw = code[p.t[s].start..p.t[end.max(s + 1) - 1].end].trim().trim_end_matches(';').trim_end();
+                let own = raw.strip_prefix("@@").map(|r| r.to_ascii_uppercase()).is_some_and(|r| {
+                    let r = r.strip_prefix("SESSION.").or_else(|| r.strip_prefix("LOCAL.")).unwrap_or(&r).to_string();
+                    CHARSET_VARS.contains(&r.as_str())
+                });
+                if own {
+                    saved.insert(v.clone());
+                    built.remove(&v);
+                } else {
+                    saved.remove(&v);
+                    built.insert(v, raw.to_string());
+                }
+            }
+            _ if i > 0 && p.is_word(i - 1, "INTO") => {
+                saved.remove(&v);
+                built.remove(&v);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// PostgreSQL: set_config('client_encoding', …), and SQL held as text (DO blocks, function and procedure bodies,
+/// PREPARE … AS) that changes the character set.
+fn pg_dynamic(sql: &str) -> Option<String> {
+    let w = names("postgres", sql);
+    let dynamic = w.iter().any(|x| x == "SET_CONFIG") || matches!(w.first().map(String::as_str), Some("DO" | "PREPARE")) || (w.first().is_some_and(|x| x == "CREATE") && w.iter().take(6).any(|x| x == "FUNCTION" || x == "PROCEDURE"));
+    if !dynamic {
+        return None;
+    }
+    // The text after the first word: for PREPARE … AS its statement is SQL too (pg_set reads only a SET at the start).
+    pg_prepare(sql).and_then(|(_, body)| corrupts_text("postgres", &body)).or_else(|| text_changes_encoding(sql))
+}
+
+/// What a run learns only as it runs (a PREPARE … FROM @var, read from the server): whether that SQL would change the
+/// session's character set to something other than UTF-8, and why.
+pub fn sql_changes_encoding(engine: &str, sql: &str) -> Option<String> {
+    corrupts_text(engine, sql).or_else(|| text_changes_encoding(sql))
+}
+
+/// Text that, run as SQL, would change the session's character set to something other than UTF-8: SET NAMES,
+/// CHARACTER SET or CHARSET, an assignment to a character-set variable or PostgreSQL's client_encoding (`= x`,
+/// `TO x`, set_config(…, x)). Read loosely, for SQL that is only text here (a string a PREPARE takes, a function
+/// body): a value that cannot be read as a UTF-8 name counts as a change.
+fn text_changes_encoding(text: &str) -> Option<String> {
+    let low = text.to_ascii_lowercase();
+    let b = low.as_bytes();
+    let skip = |mut k: usize| {
+        while k < b.len() && (b[k].is_ascii_whitespace() || matches!(b[k], b'\'' | b'"' | b'`')) {
+            k += 1;
+        }
+        k
+    };
+    let keys = [("set names", false), ("set character set", false), ("set charset", false), ("character_set_client", true), ("character_set_connection", true), ("character_set_results", true), ("collation_connection", true), ("client_encoding", true)];
+    for (key, assigned) in keys {
+        let mut from = 0;
+        while let Some(at) = low[from..].find(key).map(|k| k + from) {
+            from = at + key.len();
+            if at > 0 && (b[at - 1].is_ascii_alphanumeric() || b[at - 1] == b'_') {
+                continue;
+            }
+            let mut k = skip(from);
+            if assigned {
+                // `= x`, `:= x`, `TO x`, set_config's `, x`; anything else (reading @@character_set_client) changes nothing.
+                let to = low[k..].starts_with("to") && b.get(k + 2).is_some_and(|c| !c.is_ascii_alphanumeric() && *c != b'_');
+                k = match () {
+                    _ if low[k..].starts_with(":=") => k + 2,
+                    _ if low[k..].starts_with('=') || low[k..].starts_with(',') => k + 1,
+                    _ if to => k + 2,
+                    _ => continue,
+                };
+                k = skip(k);
+            }
+            let end = (k..b.len()).find(|&j| !(b[j].is_ascii_alphanumeric() || matches!(b[j], b'_' | b'-'))).unwrap_or(b.len());
+            let value = &text[k..end];
+            let name = key.trim_start_matches("set ");
+            if value.is_empty() {
+                return Some(format!("This SQL sets {name} as it runs, to a value Loupe cannot read, and {NOT_UTF8}: any other character set would store text misread."));
+            }
+            if !utf8_charset(value) && !matches!(value.to_ascii_lowercase().as_str(), "utf-8" | "unicode") {
+                return Some(format!("This SQL sets {name} to {value} as it runs: {NOT_UTF8}, so under {value} the server would misread every non-ASCII character after it, and store it misread."));
+            }
+        }
+    }
+    None
 }
 
 /// What setting `var` to `value` (as written) does to the database's checks, if anything worth saying.
@@ -866,8 +1020,8 @@ pub fn my_set(sql: &str) -> Option<Result<MySet, String>> {
             }
             return Some(Ok(MySet { named, session: true, risk: None }));
         }
-        Some("TRANSACTION") => return Some(Err("SET TRANSACTION is refused: it changes the kind of transaction, and Loupe began this one already.".into())),
-        Some(w @ ("PASSWORD" | "ROLE" | "DEFAULT" | "RESOURCE")) => return Some(Err(format!("SET {w} is refused in a transaction: it changes the account or its server resources, which Roll Back cannot undo."))),
+        Some("TRANSACTION") => return Some(Err("SET TRANSACTION changes the kind of transaction, which Loupe's transaction has begun without.".into())),
+        Some(w @ ("PASSWORD" | "ROLE" | "DEFAULT" | "RESOURCE")) => return Some(Err(format!("SET {w} changes the account or its server resources, which Roll Back cannot undo."))),
         _ => {}
     }
     let (mut session, mut risks) = (false, vec![]);
@@ -886,12 +1040,12 @@ pub fn my_set(sql: &str) -> Option<Result<MySet, String>> {
                 p.i += 2;
                 if let Some(scope) = p.word(p.i).filter(|_| p.kind(p.i + 1) == Some(Kind::Dot)) {
                     if scope != "SESSION" && scope != "LOCAL" {
-                        break Err(format!("@@{}.… is refused: Loupe's transactions change only their own session, never the server's settings.", scope.to_lowercase()));
+                        break Err(format!("@@{}.… changes the server's settings, not only this session's, which Roll Back cannot undo.", scope.to_lowercase()));
                     }
                     p.i += 2;
                 }
             } else if let Some(scope @ ("GLOBAL" | "PERSIST" | "PERSIST_ONLY")) = p.word(p.i).as_deref() {
-                break Err(format!("SET {scope} is refused: Loupe's transactions change only their own session, never the server's settings."));
+                break Err(format!("SET {scope} changes the server's settings, not only this session's, which Roll Back cannot undo."));
             } else if p.word(p.i).is_some_and(|w| w == "SESSION" || w == "LOCAL") {
                 p.i += 1;
             }
@@ -900,10 +1054,10 @@ pub fn my_set(sql: &str) -> Option<Result<MySet, String>> {
             };
             let var = var.to_ascii_lowercase();
             if let Some((_, why)) = TX_VARS.iter().find(|(v, _)| *v == var) {
-                break Err(format!("SET {var} is refused in a transaction: {why}."));
+                break Err(format!("SET {var}: {why}."));
             }
             if !SESSION_VARS.contains(&var.as_str()) {
-                break Err(format!("SET {var} is refused: Loupe does not know what this setting does to a transaction, so it cannot promise that Roll Back still undoes everything. {VARS}"));
+                break Err(format!("SET {var}: Loupe does not know what this setting does to a transaction, so it cannot promise that Roll Back still undoes everything."));
             }
             session = true;
             p.i += 1;
@@ -1051,11 +1205,11 @@ pub fn pg_set(sql: &str) -> Option<Result<Option<String>, String>> {
     let upto = p.t.iter().position(|t| t.kind == Kind::Semi).unwrap_or(p.t.len());
     let value = if from < upto { p.sql[p.t[from].start..p.t[upto - 1].end].trim_matches(['\'', '"']).to_ascii_lowercase() } else { String::new() };
     Some(match rest {
-        ["TRANSACTION", ..] | ["SESSION", "CHARACTERISTICS", ..] => Err(format!("{verb} TRANSACTION is refused: it changes the kind of transaction, and Loupe began this one already.")),
-        ["ALL", ..] if verb == "RESET" => Err("RESET ALL is refused: it would also reset the server's limit on how long Loupe's transaction may sit idle.".into()),
-        [name, ..] if PG_TX_VARS.contains(name) => Err(format!("{verb} {} is refused: it changes the transaction Loupe began, or the server's limit on how long it may sit idle.", name.to_ascii_lowercase())),
+        ["TRANSACTION", ..] | ["SESSION", "CHARACTERISTICS", ..] => Err(format!("{verb} TRANSACTION changes the kind of transaction, which Loupe's transaction has begun without.")),
+        ["ALL", ..] if verb == "RESET" => Err("RESET ALL would also reset the server's limit on how long Loupe's transaction may sit idle.".into()),
+        [name, ..] if PG_TX_VARS.contains(name) => Err(format!("{verb} {} changes Loupe's transaction, or the server's limit on how long it may sit idle.", name.to_ascii_lowercase())),
         ["CLIENT_ENCODING" | "NAMES", ..] if verb == "SET" && !matches!(value.as_str(), "utf8" | "utf-8" | "unicode" | "default") => Err(format!(
-            "SET {} {value} is refused: Loupe sends and reads text as UTF-8, so under {value} the server would misread every non-ASCII character of the statements after it, and store it misread.",
+            "SET {} {value}: {NOT_UTF8}, so under {value} the server would misread every non-ASCII character of the statements after it, and store it misread.",
             rest[0].to_ascii_lowercase()
         )),
         ["SESSION_REPLICATION_ROLE", ..] if verb == "SET" && !matches!(value.as_str(), "origin" | "default") => {
@@ -1263,7 +1417,7 @@ pub fn pg_temp_table(sql: &str) -> Option<Result<TempTable, String>> {
             return Err(format!("GLOBAL TEMPORARY is deprecated in PostgreSQL: write CREATE TEMP TABLE. {TEMP}"));
         }
         if !p.is("TABLE") {
-            return Err(format!("CREATE TEMP {} is refused: in a transaction, Loupe creates temporary tables only. {TEMP}", p.text(p.i)));
+            return Err(format!("CREATE TEMP {}: in a transaction Loupe holds, only temporary tables are created this way. {TEMP}", p.text(p.i)));
         }
         p.i += 1;
         if p.is("IF") && p.is_word(p.i + 1, "NOT") && p.is_word(p.i + 2, "EXISTS") {
@@ -1280,7 +1434,7 @@ pub fn pg_temp_table(sql: &str) -> Option<Result<TempTable, String>> {
         }
         match p.word(p.i).as_deref() {
             Some("AS") => return Err(format!("CREATE TEMP TABLE … AS runs a query to fill the table: list its columns, then fill it with INSERT INTO {name} SELECT …. {TEMP}")),
-            Some(w @ ("OF" | "PARTITION")) => return Err(format!("CREATE TEMP TABLE {name} {w} … is refused: list the columns instead. {TEMP}")),
+            Some(w @ ("OF" | "PARTITION")) => return Err(format!("CREATE TEMP TABLE {name} {w} … is not a column list. {TEMP}")),
             _ => {}
         }
         if p.kind(p.i) != Some(Kind::Open) {
@@ -1518,6 +1672,86 @@ mod tests {
 
     const PG: &str = "postgres";
     const MY: &str = "mysql";
+
+    #[test]
+    fn character_sets_that_would_store_text_misread() {
+        for sql in [
+            "SET NAMES latin1",
+            "set names 'cp1251' collate cp1251_general_ci",
+            "SET CHARACTER SET latin1",
+            "SET CHARSET ascii",
+            "SET character_set_client = latin1",
+            "SET SESSION character_set_results = 'latin1'",
+            "SET @@session.character_set_connection = latin1",
+            "SET collation_connection = latin1_swedish_ci",
+            "SET NAMES utf8mb4 COLLATE latin1_swedish_ci",
+            "/*!40101 SET NAMES latin1 */",
+            "/*!40101 SET NAMES latin1 */;",
+        ] {
+            assert!(corrupts_text(MY, sql).is_some_and(|m| m.contains("misread")), "{sql}");
+        }
+        for sql in ["SET NAMES utf8mb4", "SET NAMES utf8", "SET NAMES DEFAULT", "/*!40101 SET NAMES utf8mb4 */", "SET character_set_client = @old_client", "SET foreign_key_checks = 0", "SET @a = 'latin1'", "select 'SET NAMES latin1'"] {
+            assert_eq!(corrupts_text(MY, sql), None, "{sql}");
+        }
+        for sql in ["SET client_encoding TO 'LATIN1'", "set client_encoding = 'win1252'", "SET NAMES 'SQL_ASCII'", "SET SESSION client_encoding = latin1"] {
+            assert!(corrupts_text(PG, sql).is_some(), "{sql}");
+        }
+        for sql in ["SET client_encoding = 'UTF8'", "SET NAMES 'utf-8'", "RESET client_encoding", "SET search_path = app"] {
+            assert_eq!(corrupts_text(PG, sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn character_sets_restored_through_variables_or_dynamic_sql() {
+        let run = |engine: &str, sql: &str| {
+            let stmts: Vec<(u32, String)> = split(engine, sql).into_iter().enumerate().map(|(i, s)| (i as u32 + 1, s)).collect();
+            corrupts_text_in(engine, &stmts).map(|(n, _)| n)
+        };
+        // mysqldump's header and footer: the session's own setting saved, then restored from the variable.
+        let dump = "/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;\n/*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;\n/*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;\n/*!50503 SET NAMES utf8mb4 */;\nINSERT INTO t VALUES ('é');\n/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;\n/*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;\n/*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;";
+        assert_eq!(run(MY, dump), None);
+        assert_eq!(run(MY, "SET @old := @@session.character_set_client; SET @@session.character_set_client = @old"), None);
+        for (sql, at) in [
+            ("SET @c = 'latin1'; SET character_set_client = @c", 2),
+            ("SET character_set_client = @never_set", 1),
+            ("SET @a = 1, character_set_client = @a", 1),
+            ("SET @@session.character_set_results = @x", 1),
+            ("SET SESSION collation_connection := @x", 1),
+            ("SET @old = @@character_set_client; SET @old = 'latin1'; SET character_set_client = @old", 3),
+            ("SET @old = @@character_set_client; SELECT 'latin1' INTO @old; SET character_set_client = @old", 3),
+            ("SET @old = @@character_set_client; SET @@character_set_client = @OLD_cs", 2),
+            ("SET @q = 'SET NAMES latin1'; PREPARE s FROM @q; EXECUTE s", 2),
+            ("SET @q = CONCAT('SET NAMES ', @cs); PREPARE s FROM @q", 2),
+            ("SET @q = CONCAT('SET character_set_client = ', 'latin1'); PREPARE s FROM @q", 2),
+            ("PREPARE s FROM 'SET character_set_results = latin1'", 1),
+            ("/*!40101 SET character_set_client = @unknown */", 1),
+        ] {
+            assert_eq!(run(MY, sql), Some(at), "{sql}");
+        }
+        for sql in [
+            "SET @q = CONCAT('ALTER TABLE t ADD c INT'); PREPARE s FROM @q; EXECUTE s",
+            "SET @q = 'SET NAMES utf8mb4'; PREPARE s FROM @q",
+            "SELECT @@character_set_client",
+            "SELECT * FROM t WHERE character_set_client = @x",
+            "INSERT INTO notes VALUES ('SET NAMES latin1')",
+            "ALTER TABLE t CONVERT TO CHARACTER SET latin1",
+        ] {
+            assert_eq!(run(MY, sql), None, "{sql}");
+        }
+        for (sql, at) in [
+            ("select set_config('client_encoding', 'LATIN1', false)", 1),
+            ("select 1; select set_config('client_encoding', current_setting('app.enc'), false)", 2),
+            ("DO $$ BEGIN SET client_encoding = 'LATIN1'; END $$", 1),
+            ("DO $$ BEGIN EXECUTE 'SET client_encoding TO ' || quote_literal(enc); END $$", 1),
+            ("CREATE OR REPLACE FUNCTION f() RETURNS void AS $$ SET client_encoding = 'WIN1252' $$ LANGUAGE sql", 1),
+            ("CREATE FUNCTION f() RETURNS void SET client_encoding TO 'LATIN1' AS $$ select 1 $$ LANGUAGE sql", 1),
+        ] {
+            assert_eq!(run(PG, sql), Some(at), "{sql}");
+        }
+        for sql in ["select set_config('client_encoding', 'UTF8', false)", "select current_setting('client_encoding')", "DO $$ BEGIN RAISE NOTICE '%', current_setting('client_encoding'); END $$", "insert into notes values ('set client_encoding = latin1')", "select set_config('search_path', 'app', false)"] {
+            assert_eq!(run(PG, sql), None, "{sql}");
+        }
+    }
 
     #[test]
     fn masked_keeps_the_shape_and_drops_every_value() {

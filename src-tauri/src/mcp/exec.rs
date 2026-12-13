@@ -258,7 +258,10 @@ pub async fn write(cfg: &ConnConfig, sess: &Session, password: &str, reg: &Regis
                 if !schema {
                     c.execute("START TRANSACTION READ WRITE").await?;
                     // MySQL only rolls back what its storage engine logs: prove the change is undoable first.
-                    tx::my_guard(&mut c, &sql[..end], true, Some(&sess.database), None).await?;
+                    tx::my_guard(&mut c, &sql[..end], true, Some(&sess.database), None).await.map_err(|e| match e.kind {
+                        "input" => DbError::input(format!("Not run: {} An agent's change runs only where Roll Back can undo it. Ask the user to run it in Loupe: open_in_loupe hands it over.", e.message)),
+                        _ => e,
+                    })?;
                 }
                 if schema {
                     allowed()?;

@@ -259,7 +259,30 @@ export interface TxEnded {
 }
 export const INTERNAL_ORIGINS: QueryOrigin[] = ["record", "titles", "references", "introspection", "connect", "validate", "dashboard"];
 
-/* Run Script -------------------------------------------------------------------- */
+/* Running ------------------------------------------------------------------------ */
+/** What the transaction route makes of one statement (the rules tx_exec applies again; on MySQL, read from the server's metadata). Its own outer BEGIN and
+ *  COMMIT come back as `boundary`, handled by Loupe and never sent. `vars`: a MySQL SET @name = …, and `temp`: a PostgreSQL CREATE TEMP TABLE, which need the
+ *  transaction's session but change no data. `outside`: before the script's own BEGIN or after its COMMIT, run in the same transaction all the same. */
+export interface WriteCheck {
+  write: boolean;
+  vars: boolean;
+  temp: boolean;
+  session: boolean;
+  schema: boolean;
+  refused: string | null;
+  risk: string | null;
+  boundary: "begin" | "commit" | null;
+  outside: "before" | "after" | null;
+}
+/** How a Run goes. read: read-only, on shared connections. transaction: in the page's transaction, which waits for Commit or Roll Back. script: as written,
+ *  on a connection of its own, with the SQL's own commits (`why` says why Loupe's transaction cannot hold it). commit / rollback: the run is only COMMIT or
+ *  ROLLBACK, and ends the page's open transaction. refused: nothing runs (`why` says why). */
+export interface RunPlan {
+  route: "read" | "transaction" | "script" | "commit" | "rollback" | "refused";
+  checks: WriteCheck[];
+  why: { reason: string; statements: number[] }[];
+  review: ScriptReview | null;
+}
 /** See src-tauri/src/script.rs. */
 export type ScriptEffect = "read" | "session" | "change" | "control";
 /** Whether a change was kept, as far as is known: pending while its transaction is open. */
@@ -729,12 +752,10 @@ export const api = {
   /** The plan of one statement. analyze executes it (read statements only, read-only and rolled back), on any environment. */
   explainQuery: (id: string, sql: string, analyze: boolean, requestId: string, timeoutMs: number, database?: string | null) =>
     call<Explained>("explain_query", { id, sql, analyze, requestId, timeoutMs, database }),
-  /** What the backend makes of each statement before anything runs in a transaction (the rules tx_exec applies again; on MySQL, read from the server's metadata), and of
-   *  the script as a whole: its own outer BEGIN and COMMIT come back as `boundary`, handled by Loupe and never sent. `vars`: a MySQL SET @name = …, and `temp`: a
-   *  PostgreSQL CREATE TEMP TABLE, which need the transaction's session but change no data. `outside`: before the script's own BEGIN or after its COMMIT, run in
-   *  the same transaction all the same. `open`: statements in the page's open transaction. */
-  writeCheck: (id: string, sqls: string[], database: string | null | undefined, open: number | null, txId: string | null) =>
-    call<{ write: boolean; vars: boolean; temp: boolean; session: boolean; schema: boolean; refused: string | null; risk: string | null; boundary: "begin" | "commit" | null; outside: "before" | "after" | null }[]>("write_check", { id, sqls, database, open, txId }),
+  /** How one Run goes, decided by the backend before anything is sent (src-tauri/src/lib.rs run_plan). `statements`: [number, sql] as the editor numbers them;
+   *  `directives`: the numbers of MySQL DELIMITER lines. `open`: statements in the page's open transaction `txId`. `force`: a read that turned out to write. */
+  runPlan: (id: string, statements: [number, string][], directives: number[], database: string | null | undefined, open: number | null, txId: string | null, force: boolean) =>
+    call<RunPlan>("run_plan", { id, statements, directives, database, open, txId, force }),
   /** Begin a query page's write transaction on a connection of its own. What it may change is up to the database account's privileges. */
   txOpen: (id: string, idleMs: number, database?: string | null) => call<TxOpened>("tx_open", { id, idleMs, database }),
   /** One statement inside the transaction. Any failure rolls the whole transaction back and emits "tx-ended". */
@@ -743,9 +764,7 @@ export const api = {
   txCommit: (id: string, txId: string) => call<TxEnded>("tx_commit", { id, txId }),
   /** closed: the query tab holding it was closed (worded so in the history and the toast). Answers how the transaction ended (rolled back, or not committed when the server did not confirm the rollback); null when it had already ended. */
   txRollback: (txId: string, closed = false) => call<TxEnded | null>("tx_rollback", { txId, closed }),
-  /** What a script does to its transactions, read from its statements (nothing is sent), and why it can't run now if it can't. */
-  scriptReview: (id: string, database: string | null | undefined, statements: [number, string][]) => call<ScriptReview>("script_review", { id, database, statements }),
-  /** Run a script as written, in order, on a connection of its own, with the database's own transactions; cancel(runId) stops it. */
+  /** Run SQL as written (run plan "script"), in order, on a connection of its own, with the database's own transactions; cancel(runId) stops it. */
   scriptRun: (id: string, database: string | null | undefined, statements: [number, string][], runId: string, rowLimit: number, onProgress: (u: ScriptUpdate) => void) =>
     call<ScriptUpdate>("script_run", { id, database, statements, runId, rowLimit, onStep: new Channel<ScriptUpdate>(onProgress) }),
   /** Script runs History keeps, newest first: the newest `limit` of a connection (or all) whose summary or a statement contains `search`. */

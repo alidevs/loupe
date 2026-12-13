@@ -10,7 +10,7 @@ import { nextTask } from "../browse/background";
 import { api, isDbError, requestId } from "../data/api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { track } from "../data/running";
-import type { DbError, QueryResult, ResultColumn, ScriptFate, ScriptUpdate, TxResult } from "../data/api";
+import type { DbError, QueryResult, ResultColumn, ScriptFate, ScriptReview, ScriptUpdate, TxResult } from "../data/api";
 import { useLive } from "../data/live";
 import type { Database, Engine, Row, Table } from "../data/model";
 import { fromCatalog, KEY, resultTable, tableById, toRows } from "../data/model";
@@ -28,8 +28,8 @@ import { addPages, onDirtyCheck, openSqlEditor, PAGE_CLOSED, pageLoc, useDb, use
 import { Loading, PlanView } from "../lazy";
 import type { Plan } from "../plan/model";
 import { AnalyzeConfirm } from "../plan/AnalyzeConfirm";
-import { countInto, NOT_CONFIRMED, patchOpen, rowsLine, settle, TX_IDLE, txKey, txOutcome, useTx, type Pending } from "../sql/tx";
-import { moved, PENDING_NOTE, pendingRead, TEMP_NOTE, VARS_NOTE, WriteConfirm, type Checked } from "../sql/WriteMode";
+import { commitTx, countInto, NOT_CONFIRMED, patchOpen, rollbackTx, rowsLine, settle, TX_IDLE, txKey, txOutcome, useTx, type Pending } from "../sql/tx";
+import { CommitConfirm, moved, PENDING_NOTE, pendingRead, TEMP_NOTE, VARS_NOTE, WriteConfirm, type Checked } from "../sql/WriteMode";
 import { ScriptConfirm } from "../sql/Script";
 import { memory, persist, saveViewsSoon, tabId, views, type Saved, type Tab } from "../data/queries";
 
@@ -93,7 +93,7 @@ type Res =
      *  changes data at all, whether it set user variables or created a temporary table, and whose rows its count is
      *  (`target`; "unknown" counts as persistent) and whether it may change rows it does not count. MySQL counts the rows an UPDATE matched, changed or not. */
     tx?: { affected: number; write: boolean; vars: boolean; temp: boolean; session: boolean; schema: boolean; target: TxResult["target"]; beyond: string | null; word: "affected" | "matched" };
-    /** Ran in a script (Run Script), on its own connection: its rows are not read again elsewhere. */
+    /** Ran as written, on its own connection: its rows are not read again elsewhere. */
     script?: true;
   }
   | { kind: "error"; err: DbError; sql: string; ms: number }
@@ -116,7 +116,7 @@ interface Step {
   why?: string;
   /** A read after the script's COMMIT, run before yours: it saw pending changes (PENDING_NOTE). */
   pending?: boolean;
-  /** Run Script: whether its change was kept, as far as is known now. */
+  /** Ran as written: whether its change was kept, as far as is known now. */
   fate?: ScriptFate;
 }
 interface Batch {
@@ -128,7 +128,7 @@ interface Batch {
   tx?: string;
   /** Set once the batch is over. */
   ms?: number;
-  /** Run Script: a transaction of the script is open now, and once it is over, what happened in one sentence. */
+  /** Ran as written: whether a transaction of the SQL's own is open now, and once it is over, what happened in one sentence. */
   script?: { open: boolean; summary: string };
 }
 
@@ -162,7 +162,6 @@ function showBatch(b: Batch, show: (b: Batch) => void) {
   };
 }
 const FATE_TEXT: Record<ScriptFate, string> = { pending: "In the script's open transaction: not committed yet.", committed: "Committed.", rolledBack: "Rolled back: not kept.", unknown: "Outcome unknown. Check the database before running anything again." };
-const DIRECTIVE = "DELIMITER is a command of the mysql client, not SQL: Run Script follows it, and Smart Run sends statements only.";
 /** The delimiter in effect at `pos`: the last MySQL DELIMITER before it sets it. */
 const delimAt = (all: Piece[], pos: number) => all.findLast((p) => p.directive && p.to <= pos)?.directive ?? ";";
 
@@ -187,7 +186,7 @@ function patch<K extends keyof Slice>(key: string, k: K, f: (x: Slice[K]) => Sli
     return next === s[k] ? all : { ...all, [key]: { ...s, [k]: next } };
   });
 }
-/** Whether a Run Script run is in flight on any query page (quitting waits for it: sql/guard.tsx). */
+/** Whether SQL is running as written on any query page (quitting waits for it: sql/guard.tsx). */
 export const scriptsRunning = () => Object.values(useRuns.getState()).some((s) => Object.values(s.running).some((r) => r.script));
 
 /** A result grid holding its own focused row (useRuns `sel`): a click in it re-renders the grid, not the query page around it. */
@@ -286,7 +285,7 @@ onDirtyCheck((l) => {
   if (l.ws !== "sql" || !l.query) return null;
   const p = useTx.getState().open[txKey(`${l.conn}/${l.db}`, l.query)];
   if (p) return { kind: "transaction", text: `It holds an open transaction: ${plural(p.statements, "statement")}, ${rowsLine(p)}, not committed. Closing the page rolls it back.` };
-  if (useRuns.getState()[`${l.conn}/${l.db}`]?.running[l.query]?.script) return { kind: "script", text: "A script is running in it. Closing the page cancels the statement running and the rest; what the script committed stays committed." };
+  if (useRuns.getState()[`${l.conn}/${l.db}`]?.running[l.query]?.script) return { kind: "script", text: "SQL is running in it as written. Closing the page cancels the statement running and the rest; what it committed stays committed." };
   const t = loadSaved(`${l.conn}/${l.db}`)?.tabs.find((x) => x.id === l.query);
   return t && t.text.trim() && t.text !== (t.base ?? "") ? { kind: "unsaved", text: "Its SQL has changes that are kept nowhere else. Closing the page discards them." } : null;
 });
@@ -397,14 +396,15 @@ interface Run {
   t0: number;
   /** Within a batch: which statement runs, of how many. */
   batch?: { at: number; of: number };
-  /** A Run Script run: its rid stops it whole. */
+  /** A run as written: its rid stops it whole. */
   script?: boolean;
 }
 
 /* Running several statements --------------------------------------------------------------------------------------- */
 
-/** The split Run button: ⌘↵ on the left, every way to run in the menu. Hovering a way tints the statements it would send. */
-function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, onAll, onScript }: { st: StmtStatus; ed: RefObject<SqlEditorApi | null>; engine: Engine; onRun: () => void; onCurrent: () => void; onSelection: () => void; onChecked: () => void; onAll: () => void; onScript: (selection: boolean) => void }) {
+/** The split Run button: ⌘↵ on the left, which statements to run in the menu (how they run is the backend's to decide:
+ *  run_plan). Hovering a choice tints the statements it would send. */
+function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, onAll }: { st: StmtStatus; ed: RefObject<SqlEditorApi | null>; engine: Engine; onRun: () => void; onCurrent: () => void; onSelection: () => void; onChecked: () => void; onAll: () => void }) {
   const pop = usePop();
   const tint = (ps: Piece[]) => ed.current?.runMarks(ps.map((p) => ({ from: p.from, to: p.to, cls: "preview" })));
   const close = () => (pop.close(), tint([]));
@@ -435,26 +435,21 @@ function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, o
         onClick={onRun}
         onMouseEnter={() => !st.selection && st.count > 1 && st.current && tint([st.current])}
         onMouseLeave={() => tint([])}
-        data-tip={st.selection ? "Run exactly the selected SQL" : "Run the statement at the caret\nMore ways to run: the menu on the right"}
+        data-tip={st.selection ? "Run exactly the selected SQL" : "Run the statement at the caret\nOther statements: the menu on the right"}
       >
         <Play size={10} weight="fill" />
         {label}
         <kbd>⌘↵</kbd>
       </button>
-      <button className="btn primary run-more" aria-label="More ways to run" aria-haspopup="menu" aria-expanded={open} onClick={pop.open}>
+      <button className="btn primary run-more" aria-label="Choose statements to run" aria-haspopup="menu" aria-expanded={open} onClick={pop.open}>
         <CaretDown size={10} weight="bold" />
       </button>
       {pop.at && (
         <Popover at={pop.at} onClose={close} align="end" width={300}>
-          <div className="rm-head">Smart Run · changes wait for your Commit</div>
           {item("Current Statement", cur ? `Statement ${cur.n} · ${pieceLabel(cur.sql, engine)}` : "No statement at the caret", cur ? [cur] : [], onCurrent, inSel.length ? undefined : "⌘↵")}
           {item("Selected SQL", inSel.length ? (inSel.length === 1 ? "Exactly the highlighted SQL" : `${plural(inSel.length, "statement")} in the highlighted SQL, one by one`) : "Nothing is selected", inSel, onSelection, inSel.length ? "⌘↵" : undefined)}
           {item("Checked Statements", checked.length ? `${plural(checked.length, "statement")}: ${nums(checked)}` : "Click statement numbers in the gutter to check them", checked, onChecked)}
           {item("Entire Script", all.length ? `${plural(all.length, "statement")}, in order` : "The editor is empty", all, onAll, "⌘⇧↵")}
-          <hr />
-          <div className="rm-head">Run Script · the script controls its own commits</div>
-          {item("Entire Script…", all.length ? `${plural(all.length, "statement")}, exactly as written` : "The editor is empty", all, () => onScript(false))}
-          {item("Selected SQL…", inSel.length ? `${plural(inSel.length, "statement")} in the highlighted SQL` : "Nothing is selected", inSel, () => onScript(true))}
           {checked.length > 0 && (
             <>
               <hr />
@@ -463,7 +458,7 @@ function RunButton({ st, ed, engine, onRun, onCurrent, onSelection, onChecked, o
               </button>
             </>
           )}
-          <div className="rm-foot">Both stop at the first error. Smart Run holds changes in one transaction until you Commit or Roll Back. Run Script commits what the script commits, with no Commit bar, after one confirmation.</div>
+          <div className="rm-foot">Stops at the first error. Changes that Roll Back can undo wait for your Commit; anything else runs as written, with its own commits.</div>
         </Popover>
       )}
     </span>
@@ -739,7 +734,10 @@ export function SqlView() {
   // How a failed transaction stands, in the backend's own words (tx.rs finish): "rolled back" only when the server answered ROLLBACK, else "not committed" and what the server does then.
   const endNote = txId ? (pending?.txId === txId ? "The transaction is still open: nothing in it was committed." : (ended?.message ?? "The transaction ended without a commit.")) : null;
   const [ask, setAsk] = useState<{ pieces: Checked[]; what: Batch["what"] } | null>(null);
-  const [scripting, setScripting] = useState<Piece[] | null>(null);
+  /** SQL that runs as written, waiting for its confirmation (Production, data removed, or why it cannot run now). */
+  const [scripting, setScripting] = useState<{ pieces: Piece[]; review: ScriptReview } | null>(null);
+  /** A run that is only COMMIT, on Production: the commit's own confirmation. */
+  const [committing, setCommitting] = useState(false);
   const [asking, setAsking] = useState(false);
   // Editor first: until the page has run something, the editor takes the whole page. Then the results open below it at
   // a split that leaves the editor room (more for a longer query); a dragged split is kept for every query page and
@@ -1110,30 +1108,43 @@ export function SqlView() {
 
   /* Writing ------------------------------------------------------------------------------------------------------ */
 
-  /** The backend's verdict on every statement first (tx::admit, tx::script). What cannot run in a transaction stops
-   *  everything, with the reasons. Reads alone run read-only, or in the page's open transaction (and see its changes).
-   *  A change, a MySQL SET @name = … or a PostgreSQL CREATE TEMP TABLE (its variables or table live on the
-   *  transaction's own connection, for the statements after it), begins (or joins) the page's transaction at once,
-   *  except where one confirmation earns its place: Production, and a change to every row of a table. `force`: run in
-   *  a transaction even if it reads as a read (a SELECT that calls something which writes, refused by the read-only run). */
+  /** The backend decides how a run goes before anything is sent (run_plan), and nothing moves to another way once sent:
+   *  - read: read-only, on shared connections;
+   *  - transaction: what Roll Back can undo begins (or joins) the page's transaction, which waits for Commit. A change, a
+   *    MySQL SET @name = … or a PostgreSQL CREATE TEMP TABLE (its variables or table live on the transaction's own
+   *    connection, for the statements after it) runs at once, except where one confirmation earns its place:
+   *    Production, and a change to every row of a table;
+   *  - script: anything Loupe's transaction cannot hold runs as written, with the SQL's own commits, at once, except
+   *    on Production, where it removes data or ends inside its own transaction (rolled back), or when it cannot run
+   *    now (the sheet says why);
+   *  - commit / rollback: the run is only COMMIT or ROLLBACK, and ends the page's open transaction (Production asks first).
+   *  `force`: a read that turned out to write (refused by the read-only run) runs in the transaction. */
   const askWrite = async (ps: Piece[], what: Batch["what"], force = false) => {
     if (inflight.has(tk) || asking) return;
     setAsking(true);
     try {
       const open = useTx.getState().open[tk];
-      // A MySQL DELIMITER line is the mysql client's, not SQL: Smart Run sends statements only, Run Script follows it.
+      // A MySQL DELIMITER line is the mysql client's, not SQL: never sent, only followed.
       const sendable = ps.filter((p) => !p.directive);
-      const checks = sendable.length ? await api.writeCheck(conn.id, sendable.map((p) => p.sql), target, open ? open.statements : null, open ? open.txId : null).catch((e) => (notify(`Could not check these statements, so nothing ran: ${isDbError(e) ? e.message : String(e)}`), null)) : [];
-      if (!checks) return;
-      let j = 0;
-      const pieces: Checked[] = ps.map((p) => (p.directive ? { ...p, write: false, vars: false, temp: false, refused: DIRECTIVE } : { ...p, ...checks[j++] }));
+      const plan = await api
+        .runPlan(conn.id, sendable.map((p) => [p.n, p.sql]), ps.filter((p) => p.directive).map((p) => p.n), target, open ? open.statements : null, open ? open.txId : null, force)
+        .catch((e) => (notify(`Could not check these statements, so nothing ran: ${isDbError(e) ? e.message : String(e)}`), null));
+      if (!plan) return;
+      if (plan.route === "refused") return notify(`Nothing ran. Statement ${plan.why[0].statements[0]}: ${plan.why[0].reason}`);
+      if (plan.route === "commit") return void (production ? setCommitting(true) : commitTx(tk));
+      if (plan.route === "rollback") return void rollbackTx(tk);
+      if (plan.route === "script") {
+        const r = plan.review;
+        if (r && (production || r.blocked || r.destructive.length || r.blocks.some(([, end]) => end == null))) setScripting({ pieces: ps, review: r });
+        else void runScript(ps);
+        return;
+      }
+      if (plan.route === "read") return readPieces(ps, what);
+      const pieces: Checked[] = sendable.map((p, i) => ({ ...p, ...plan.checks[i] }));
       const changes = force || pieces.some((p) => p.write || p.schema || p.boundary);
       // SET @name = …, USE, a session setting and CREATE TEMP TABLE: no data, but they exist only on the transaction's connection. Production confirms them too.
       const session = pieces.some((p) => p.vars || p.temp || p.session);
-      // What Smart Run cannot hold in its transaction: the sheet says why, once per reason, and nothing runs. Run Script is only ever chosen from the Run menu.
-      if (pieces.some((p) => p.refused)) setAsk({ pieces, what });
-      else if (!changes && !session && !open) readPieces(ps, what);
-      else if (((changes || session) && production) || moved(pieces).length || pieces.some((p) => p.risk || (p.write && unbounded(p.sql, conn.engine)))) setAsk({ pieces, what });
+      if (((changes || session) && production) || moved(pieces).length || pieces.some((p) => p.risk || (p.write && unbounded(p.sql, conn.engine)))) setAsk({ pieces, what });
       else void runWrite(pieces, what);
     } finally {
       setAsking(false);
@@ -1162,9 +1173,10 @@ export function SqlView() {
     await runBatch(ps, what, p.txId);
   };
 
-  /** Run Script, after its confirmation (sql/Script.tsx): the statements as written, in order, on a connection of
-   *  their own, with the database's own transactions. Each statement's result lands as it completes; whether each
-   *  change was kept follows the backend's word, which can change later (a COMMIT further on). Cancel stops it whole. */
+  /** SQL as written (run plan "script"), after its confirmation if it needed one (sql/Script.tsx): the statements in
+   *  order, on a connection of their own, with the database's own transactions. Each statement's result lands as it
+   *  completes; whether each change was kept follows the backend's word, which can change later (a COMMIT further
+   *  on). Cancel stops it whole. */
   const runScript = async (all: Piece[]) => {
     const ps = all.filter((p) => !p.directive);
     setScripting(null);
@@ -1233,13 +1245,6 @@ export function SqlView() {
       inflight.delete(tk);
     }
   };
-  /** Opens Run Script's confirmation for the whole text, or the selected SQL. */
-  const askScript = (selection: boolean) => {
-    const ps = selection ? selectionPieces()?.pieces : ed.current?.pieces();
-    if (!ps?.length || refused(ps)) return;
-    setScripting(ps);
-  };
-
   // Analyze runs the query: it never starts from a key, only from its button and this confirmation.
   const production = conn.environment === "production";
   const [confirm, setConfirm] = useState<Pick | null>(null);
@@ -1446,7 +1451,7 @@ export function SqlView() {
               <Gauge size={12} />
               Analyze…
             </button>
-            <RunButton st={st} ed={ed} engine={conn.engine} onRun={runDefault} onCurrent={runCurrent} onSelection={() => { const s = selectionPieces(); if (s && s.pieces.length && !refused(s.pieces)) runPieces(s.pieces.length === 1 ? [{ ...s.pieces[0], sql: s.text, from: s.from }] : s.pieces, "selection"); }} onChecked={runChecked} onAll={runAll} onScript={askScript} />
+            <RunButton st={st} ed={ed} engine={conn.engine} onRun={runDefault} onCurrent={runCurrent} onSelection={() => { const s = selectionPieces(); if (s && s.pieces.length && !refused(s.pieces)) runPieces(s.pieces.length === 1 ? [{ ...s.pieces[0], sql: s.text, from: s.from }] : s.pieces, "selection"); }} onChecked={runChecked} onAll={runAll} />
           </>
         )}
       </header>
@@ -1759,7 +1764,19 @@ export function SqlView() {
           onRun={() => void runWrite(ask.pieces, ask.what)}
         />
       )}
-      {scripting && <ScriptConfirm conn={conn} database={target ?? db.name} target={target ?? null} pieces={scripting} onClose={() => setScripting(null)} onRun={() => void runScript(scripting)} />}
+      {scripting && <ScriptConfirm conn={conn} database={target ?? db.name} pieces={scripting.pieces} review={scripting.review} onClose={() => setScripting(null)} onRun={() => void runScript(scripting.pieces)} />}
+      {committing && pending && (
+        <CommitConfirm
+          conn={conn}
+          database={target ?? db.name}
+          pending={pending}
+          onClose={() => setCommitting(false)}
+          onCommit={() => {
+            setCommitting(false);
+            void commitTx(tk);
+          }}
+        />
+      )}
     </div>
   );
 }

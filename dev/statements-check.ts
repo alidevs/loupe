@@ -125,7 +125,7 @@ for (const [sql, want] of [
 ] as const)
   assert.equal(unbounded(sql, "mysql"), want, sql);
 
-// The saved scripts Run Script is tested with (src-tauri/src/script.rs live tests): the editor cuts them into the same
+// The saved scripts running as written is tested with (src-tauri/src/script.rs live tests): the editor cuts them into the same
 // statements as script.rs `numbered`, none refused, each exactly its text in the file. The EF Core idempotent scripts
 // (Pomelo) send every statement but their DELIMITER lines, each CREATE PROCEDURE … END as one.
 for (const [file, n, sent, bodies] of [

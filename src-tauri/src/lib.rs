@@ -454,16 +454,86 @@ struct WriteCheck {
     outside: Option<tx::Side>,
 }
 
-/// What Write Mode makes of each statement before anything runs: the same rules tx_exec applies again (the metadata
-/// checks of tx::my_guard on MySQL and tx::pg_guard on PostgreSQL), and of the script as a whole (tx::script: its own
-/// BEGIN … COMMIT). The checks read through one connection of the session, had once for the whole script, and follow
-/// the script's USE statements as the transaction will (from the open transaction's database, `tx_id`, if the page has
-/// one). A statement Loupe cannot run is a verdict (`refused`); a check that could not be made at all (the connection
-/// failed) is an error, never a refusal. `open`: how many statements the page's open transaction holds, if it has one.
+/// A reason the SQL runs as written, with the statements it applies to.
+#[derive(Serialize)]
+struct Why {
+    reason: String,
+    statements: Vec<u32>,
+}
+
+/// How one Run goes, decided before anything is sent. Nothing ever moves from one route to another after a statement
+/// was sent: a failed write is never sent again another way.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunPlan {
+    /// "read": read-only, on shared connections. "transaction": in the page's transaction, which waits for Commit or
+    /// Roll Back. "script": as written, on a connection of its own, with the SQL's own transactions and commits.
+    /// "commit" / "rollback": the run is only COMMIT or ROLLBACK, and ends the page's open transaction. "refused":
+    /// nothing runs (`why` says which statements would store text misread).
+    route: &'static str,
+    /// Each statement as the transaction route reads it ("read" and "transaction").
+    checks: Vec<WriteCheck>,
+    /// Why Loupe's transaction cannot hold it: each reason once, with its statements ("script").
+    why: Vec<Why>,
+    /// What the SQL does to its own transactions, and why it cannot run now if it cannot ("script").
+    review: Option<script::Review>,
+}
+
+const DIRECTIVE: &str = "DELIMITER is a command of the mysql client, not SQL: Loupe follows it and never sends it.";
+
+/// One Run, routed. Loupe's transaction holds what Roll Back can undo, so it waits for Commit; anything it cannot hold
+/// (MySQL schema changes and other implicit commits, the SQL's own savepoints or several transaction blocks, tables
+/// without transactions or with triggers, PostgreSQL statements outside transaction blocks …) runs as written, the way
+/// the mysql or psql client would run it: never refused for that alone. Reads alone run read-only. `statements`: the
+/// statements as numbered in the editor; `directives`: the numbers of the mysql client's DELIMITER lines, never sent.
+/// `open`: how many statements the page's open transaction holds (`tx_id`), if it has one. `force`: a read that turned
+/// out to write (refused read-only) goes to the transaction.
 #[tauri::command]
-async fn write_check(app: State<'_, App>, id: String, sqls: Vec<String>, database: Option<String>, open: Option<u64>, tx_id: Option<String>) -> Res<Vec<WriteCheck>> {
+#[allow(clippy::too_many_arguments)] // mirrors the command's argument list in src/data/api.ts
+async fn run_plan(app: State<'_, App>, id: String, statements: Vec<(u32, String)>, directives: Vec<u32>, database: Option<String>, open: Option<u64>, tx_id: Option<String>, force: bool) -> Res<RunPlan> {
+    let cfg = app.config(&id)?;
     let (s, _) = app.session_in(&id, database.as_deref()).await?;
-    let script = tx::script(s.engine(), &sqls, open);
+    let plan = |route, checks, why, review| Ok(RunPlan { route, checks, why, review });
+    if let ([(_, sql)], Some(_), true) = (statements.as_slice(), tx_id.as_ref(), directives.is_empty()) {
+        if let Some(end) = tx::ending(s.engine(), sql) {
+            return plan(end, vec![], vec![], None);
+        }
+    }
+    // Text in another character set than UTF-8 would be stored misread: never run, whichever way.
+    if let Some((n, reason)) = lex::corrupts_text_in(s.engine(), &statements) {
+        return plan("refused", vec![], vec![Why { reason, statements: vec![n] }], None);
+    }
+    let sqls: Vec<String> = statements.iter().map(|(_, s)| s.clone()).collect();
+    let checks = write_checks(&app, &s, &sqls, open, tx_id).await?;
+    let mut why: Vec<Why> = vec![];
+    let mut add = |reason: &str, n: u32| match why.iter_mut().find(|w| w.reason == reason) {
+        Some(w) => w.statements.push(n),
+        None => why.push(Why { reason: reason.to_string(), statements: vec![n] }),
+    };
+    for ((n, _), c) in statements.iter().zip(&checks) {
+        if let Some(r) = &c.refused {
+            add(r, *n);
+        }
+    }
+    for n in &directives {
+        add(DIRECTIVE, *n);
+    }
+    if why.is_empty() {
+        let changes = force || open.is_some() || checks.iter().any(|c| c.write || c.schema || c.vars || c.temp || c.session || c.boundary.is_some());
+        return plan(if changes { "transaction" } else { "read" }, checks, why, None);
+    }
+    let review = script::review_for(&app.scripts, &cfg, &s, &statements, app.txs.open_on(&id));
+    plan("script", vec![], why, Some(review))
+}
+
+/// What Loupe's transaction makes of each statement before anything runs: the same rules tx_exec applies again (the
+/// metadata checks of tx::my_guard on MySQL and tx::pg_guard on PostgreSQL), and of the script as a whole (tx::script:
+/// its own BEGIN … COMMIT). The checks read through one connection of the session, had once for the whole script, and
+/// follow the script's USE statements as the transaction will (from the open transaction's database, `tx_id`, if the
+/// page has one). What the transaction cannot hold is a verdict (`refused`, with the reason); a check that could not be
+/// made at all (the connection failed) is an error, never a verdict. `open`: statements the page's open transaction holds.
+async fn write_checks(app: &App, s: &Session, sqls: &[String], open: Option<u64>, tx_id: Option<String>) -> Res<Vec<WriteCheck>> {
+    let script = tx::script(s.engine(), sqls, open);
     let sides = tx::sides(&script);
     let mut current = tx_id.and_then(|t| app.txs.db_of(&t)).unwrap_or_else(|| (!s.database.is_empty()).then(|| s.database.clone()));
     let (mut my, mut pg) = (None, None);
@@ -630,22 +700,14 @@ async fn cancel(app: State<'_, App>, request_id: String) -> Res<bool> {
     Ok(app.running.cancel(&request_id, "cancelled").await)
 }
 
-/// What a script does to its transactions, from its statements alone (nothing is sent), for Run Script's confirmation;
-/// with why it cannot run now, if it cannot.
-#[tauri::command]
-async fn script_review(app: State<'_, App>, id: String, database: Option<String>, statements: Vec<(u32, String)>) -> Res<script::Review> {
-    let cfg = app.config(&id)?;
-    let (s, _) = app.session_in(&id, database.as_deref()).await?;
-    Ok(script::review_for(&app.scripts, &cfg, &s, &statements, app.txs.open_on(&id)))
-}
-
-/// Run a script as written on a connection of its own. Progress arrives on `on_step`; cancel(run_id) stops it.
+/// Run SQL as written on a connection of its own (run_plan's "script" route). Progress arrives on `on_step`;
+/// cancel(run_id) stops it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // mirrors the command's argument list in src/data/api.ts
 async fn script_run(app: State<'_, App>, id: String, database: Option<String>, statements: Vec<(u32, String)>, run_id: String, row_limit: usize, on_step: Channel<script::Update>) -> Res<script::Update> {
     let cfg = app.config(&id)?;
     if app.txs.open_on(&id) {
-        return Err(DbError::input("A Smart Run transaction is open on this connection. Commit or roll it back before running a script."));
+        return Err(DbError::input("A transaction is open on this connection. Commit or Roll Back it first: SQL that commits as it runs never starts while one is open."));
     }
     let (s, _) = app.session_in(&id, database.as_deref()).await?;
     let pw = app.password(&id, None)?;
@@ -864,7 +926,7 @@ pub fn run() {
             app.state::<App>().mcp.start(app.handle().clone(), dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quit_app, menu::region_format, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, write_check, tx_open, tx_exec, tx_commit, tx_rollback, script_review, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
+        .invoke_handler(tauri::generate_handler![quit_app, menu::region_format, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, run_plan, tx_open, tx_exec, tx_commit, tx_rollback, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
         .build(tauri::generate_context!())
         .expect("error while building Loupe")
         .run(|h, e| {

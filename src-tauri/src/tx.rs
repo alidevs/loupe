@@ -63,7 +63,7 @@ pub struct Ended {
     pub message: String,
 }
 
-const LIFE: &str = "Loupe began this transaction and only its Commit or Roll Back ends it";
+const LIFE: &str = "it controls the transaction itself, which runs as the SQL writes it";
 
 /// What a statement admitted to a write transaction does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,35 +86,36 @@ pub enum Admit {
     Schema,
 }
 
-/// Can Loupe run this statement in a write transaction? Everything Loupe cannot roll back, or that would end or alter
-/// its transaction, is refused with the reason.
+/// Can Loupe hold this statement in its transaction, for Commit or Roll Back? What Loupe cannot roll back, or what
+/// would end or alter its transaction, comes back with the reason: such SQL runs as written instead (lib.rs run_plan).
 pub fn admit(engine: &str, sql: &str) -> Result<Admit, String> {
     let s = lex::scan(engine, sql);
     let executable = lex::executable(sql);
     let my = engine == "mysql";
     if my && executable {
-        return Err("Executable comments (/*! … */) are refused in a transaction that changes data: MySQL runs what is inside them, and that cannot be checked.".into());
+        return Err("MySQL runs what is inside executable comments (/*! … */), which Loupe cannot check, so it cannot promise that Roll Back undoes it.".into());
     }
     let first = s.first.as_str();
     let temp = if !my && first == "CREATE" { lex::pg_temp_table(sql) } else { None };
     let analyzes = || lex::words(engine, sql, 6).iter().any(|w| w == "ANALYZE" || w == "ANALYSE");
     match first {
         "" => Err("There is no statement to run.".into()),
-        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" | "XA" | "PREPARE" => Err(format!("{first} is refused: {LIFE}.")),
+        "BEGIN" | "START" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" | "END" | "ABORT" | "XA" | "PREPARE" => Err(format!("{first}: {LIFE}.")),
         "SET" if my => lex::my_set(sql).unwrap_or_else(|| Err("Could not read this SET.".into())).map(|s| if s.session { Admit::Session } else { Admit::Vars }),
         "USE" if my => lex::my_use(sql).unwrap_or_else(|| Err("Could not read this USE.".into())).map(|_| Admit::Session),
         "SET" | "RESET" => lex::pg_set(sql).unwrap_or_else(|| Err(format!("Could not read this {first}."))).map(|_| Admit::Session),
         "CREATE" if temp.is_some() => temp.unwrap().map(|_| Admit::Temp),
+        "CREATE" | "ALTER" | "DROP" if !my && pg_outside_tx(engine, sql) => Err(format!("PostgreSQL does not run this {first} inside a transaction block.")),
         "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "COMMENT" | "GRANT" | "REVOKE" if !my => Ok(Admit::Schema),
-        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "LOCK" | "UNLOCK" | "ANALYZE" | "OPTIMIZE" | "REPAIR" | "FLUSH" | "INSTALL" | "UNINSTALL" if my => Err(format!("{first} is refused: MySQL commits the open transaction before and after it (an implicit commit), so it could never be rolled back.")),
-        "LOCK" | "ANALYZE" | "VACUUM" | "REINDEX" | "CLUSTER" | "REFRESH" => Err(format!("{first} is refused: Loupe's transactions run queries, data changes, schema changes and session settings, not maintenance commands.")),
-        "EXPLAIN" | "DESCRIBE" | "DESC" if analyzes() => Err(format!("{first} ANALYZE runs the statement: use Analyze, which runs it read-only and rolls it back.")),
+        "CREATE" | "ALTER" | "DROP" | "TRUNCATE" | "RENAME" | "GRANT" | "REVOKE" | "LOCK" | "UNLOCK" | "ANALYZE" | "OPTIMIZE" | "REPAIR" | "FLUSH" | "INSTALL" | "UNINSTALL" if my => Err(format!("MySQL commits before and after {first} by itself (an implicit commit), so Roll Back could not undo it.")),
+        "LOCK" | "ANALYZE" | "VACUUM" | "REINDEX" | "CLUSTER" | "REFRESH" => Err(format!("{first} is a maintenance command, which a transaction Loupe holds open does not run.")),
+        "EXPLAIN" | "DESCRIBE" | "DESC" if analyzes() => Err(format!("{first} ANALYZE runs the statement it measures.")),
         "EXPLAIN" | "DESCRIBE" | "DESC" => Ok(Admit::Read),
         "SELECT" | "WITH" | "VALUES" | "TABLE" | "SHOW" if s.into && !(first == "WITH" && s.dml) => {
             if !my {
                 Ok(Admit::Schema) // SELECT … INTO creates a table, inside the transaction
             } else if lex::words(engine, sql, 400).iter().any(|w| w == "OUTFILE" || w == "DUMPFILE") {
-                Err("SELECT … INTO OUTFILE is refused: it writes a file on the server, which Roll Back cannot undo.".into())
+                Err("SELECT … INTO OUTFILE writes a file on the server, which Roll Back cannot undo.".into())
             } else {
                 Ok(Admit::Vars) // SELECT … INTO @name
             }
@@ -124,7 +125,24 @@ pub fn admit(engine: &str, sql: &str) -> Result<Admit, String> {
         "WITH" => Ok(Admit::Read),
         "INSERT" | "UPDATE" | "DELETE" => Ok(Admit::Write),
         "REPLACE" if my => Ok(Admit::Write),
-        _ => Err(format!("{first} is refused: Loupe cannot tell what it does to the transaction.")),
+        _ => Err(format!("Loupe cannot tell what {first} does to a transaction.")),
+    }
+}
+
+/// PostgreSQL statements the server never runs inside a transaction block (it answers 25001): databases, tablespaces,
+/// ALTER SYSTEM, subscriptions, and anything CONCURRENTLY.
+fn pg_outside_tx(engine: &str, sql: &str) -> bool {
+    let w = lex::words(engine, sql, 8);
+    let at = |i: usize| w.get(i).map_or("", String::as_str);
+    matches!(at(1), "DATABASE" | "TABLESPACE" | "SYSTEM" | "SUBSCRIPTION") || w.iter().any(|x| x == "CONCURRENTLY")
+}
+
+/// A run that is only COMMIT or ROLLBACK, as the end of the page's open transaction: "commit" or "rollback".
+pub fn ending(engine: &str, sql: &str) -> Option<&'static str> {
+    match role(engine, sql) {
+        Role::Commit => Some("commit"),
+        Role::Other(w, t) if (w == "ROLLBACK" && matches!(t.as_str(), "ROLLBACK" | "ROLLBACK WORK" | "ROLLBACK TRANSACTION")) || (w == "ABORT" && t == "ABORT") => Some("rollback"),
+        _ => None,
     }
 }
 
@@ -188,15 +206,16 @@ fn role(engine: &str, sql: &str) -> Role {
 }
 
 /// A script's own transaction, judged as a whole before anything runs. For each statement: None when it is judged
-/// alone (admit); Some(Ok) for the script's outer BEGIN or COMMIT, which Loupe handles; Some(Err) with why the
-/// script cannot run as it is written. `open` is how many statements the page's open transaction already holds.
+/// alone (admit); Some(Ok) for the script's outer BEGIN or COMMIT, which Loupe handles; Some(Err) with why Loupe's
+/// transaction cannot stand in for the script's, so the script runs as written (lib.rs run_plan). `open` is how many
+/// statements the page's open transaction already holds.
 ///
-/// Supported: one BEGIN and one COMMIT after it, nothing else that controls the transaction. Statements before the
-/// BEGIN or after the COMMIT are judged alone like the rest (sides() says which they are): the whole script runs in
-/// Loupe's one transaction, so what would have committed on its own waits for Commit too, and the UI says so before
-/// anything runs. Everything else would change what the script does, so it is refused with the reason rather than
-/// reinterpreted: several or nested blocks, ROLLBACK and savepoints, BEGIN or COMMIT alone, a BEGIN asking for
-/// another kind of transaction, and a script that begins a transaction while the page already has one open.
+/// Held: one BEGIN, with or without a COMMIT after it, and nothing else that controls the transaction. Statements
+/// before the BEGIN or after the COMMIT are judged alone like the rest (sides() says which they are): the whole script
+/// runs in Loupe's one transaction, so what would have committed on its own waits for Commit too, and the UI says so
+/// before anything runs. Everything else would change what the script does if Loupe stood in for it, so it comes back
+/// with the reason rather than reinterpreted: several or nested blocks, ROLLBACK and savepoints, a COMMIT without BEGIN,
+/// a BEGIN asking for another kind of transaction, and a script that begins a transaction while the page has one open.
 pub fn script(engine: &str, sqls: &[String], open: Option<u64>) -> Vec<Option<Result<Boundary, String>>> {
     let roles: Vec<Role> = sqls.iter().map(|s| role(engine, s)).collect();
     let mut out: Vec<Option<Result<Boundary, String>>> = vec![None; sqls.len()];
@@ -214,17 +233,17 @@ pub fn script(engine: &str, sqls: &[String], open: Option<u64>) -> Vec<Option<Re
     // The statements that control the transaction, wherever they are.
     for (i, r) in roles.iter().enumerate() {
         match r {
-            Role::Other(w, t) if w == "ROLLBACK" || w == "ABORT" => refuse(i, format!("This script rolls back with “{t}”. Smart Run does not run it, and will not skip it either: that would keep changes the script means to undo. Remove it and choose Roll Back after reviewing the results, or choose Run Script in the Run menu to run the script as written.")),
-            Role::Other(w, t) if w == "SAVEPOINT" || w == "RELEASE" => refuse(i, format!("“{t}”: savepoints are not supported in scripts, which Loupe runs as one transaction that you commit or roll back as a whole.")),
-            Role::Other(_, t) => refuse(i, format!("“{t}” is refused: {LIFE}, and a script's own plain BEGIN and COMMIT are the only transaction statements it stands in for.")),
-            Role::BeginWith(t) => refuse(i, format!("“{t}” asks for a kind of transaction Smart Run does not begin: it begins a READ WRITE transaction at the server's default isolation level. Use a plain BEGIN, or choose Run Script in the Run menu to run the script as written.")),
+            Role::Other(w, t) if w == "ROLLBACK" || w == "ABORT" => refuse(i, format!("The script rolls back with “{t}” itself.")),
+            Role::Other(w, t) if w == "SAVEPOINT" || w == "RELEASE" => refuse(i, format!("“{t}”: the script uses savepoints, which work in its own transactions.")),
+            Role::Other(_, t) => refuse(i, format!("“{t}”: {LIFE}.")),
+            Role::BeginWith(t) => refuse(i, format!("“{t}” asks for a kind of transaction other than Loupe's (READ WRITE, at the server's default isolation level).")),
             _ => {}
         }
     }
     if begins.len() > 1 || commits.len() > 1 {
         let nested = begins.len() > 1 && commits.first().is_none_or(|&c| begins[1] < c);
         let m = format!(
-            "This script has {} and {}: {}. Loupe runs a script as one transaction that you commit or roll back as a whole, which would change what the blocks do. Run each block on its own.",
+            "The script has {} and {}: {}, each committing on its own.",
             plural(begins.len(), "BEGIN"),
             plural(commits.len(), "COMMIT"),
             if nested { "one transaction block begins inside another" } else { "several transaction blocks" }
@@ -236,25 +255,27 @@ pub fn script(engine: &str, sqls: &[String], open: Option<u64>) -> Vec<Option<Re
     // A missing half only explains the script when nothing else that controls its transaction does (BEGIN … ROLLBACK).
     let other = roles.iter().any(|r| matches!(r, Role::Other(..)));
     match (begins.first(), commits.last()) {
-        (Some(&b), None) if !other => refuse(b, "This script begins a transaction but never commits it. Remove the BEGIN: Loupe already runs the statements in a transaction and leaves it open for your Commit or Roll Back.".into()),
-        (None, Some(&c)) if !other => refuse(c, "This script commits a transaction it never began. Remove the COMMIT: Loupe runs the statements in a transaction and commits only when you choose Commit.".into()),
-        (Some(&b), Some(&c)) if c < b => refuse(c, format!("This COMMIT comes before the script's BEGIN (statement {}), so it is unclear which statements the script's transaction holds. Put BEGIN first.", n(b))),
+        (None, Some(&c)) if !other => refuse(c, "The script commits a transaction it never began: the statements before the COMMIT commit as they run.".into()),
+        (Some(&b), Some(&c)) if c < b => refuse(c, format!("This COMMIT comes before the script's BEGIN (statement {}).", n(b))),
         _ => {}
     }
     if let (Some(&b), Some(k)) = (begins.first(), open.filter(|&k| k > 0)) {
-        refuse(b, format!("This page already has a transaction open ({}, nothing committed). The script begins a transaction of its own: Commit or Roll Back the open one first, then run the script again.", plural(k as usize, "statement")));
+        refuse(b, format!("The script begins a transaction of its own, and this page already has one open ({}, nothing committed).", plural(k as usize, "statement")));
     }
     if let Some(k) = out.iter().position(|v| matches!(v, Some(Err(_)))) {
-        // The script's BEGIN and COMMIT point at what stops it, rather than at the rule that refuses them alone.
+        // The script's BEGIN and COMMIT point at what decides it, rather than at the rule about them alone.
         for &i in begins.iter().chain(&commits) {
             if out[i].is_none() {
-                out[i] = Some(Err(format!("Loupe cannot stand in for this script's transaction: see statement {}.", n(k))));
+                out[i] = Some(Err(format!("Part of the script's own transaction: see statement {}.", n(k))));
             }
         }
         return out;
     }
+    // A BEGIN without COMMIT: Loupe's transaction begins in its place and stays open for Commit or Roll Back.
     out[begins[0]] = Some(Ok(Boundary::Begin));
-    out[commits[0]] = Some(Ok(Boundary::Commit));
+    if let Some(&c) = commits.first() {
+        out[c] = Some(Ok(Boundary::Commit));
+    }
     out
 }
 
@@ -272,7 +293,8 @@ pub enum Side {
 /// when the script has no wrapper Loupe stands in for.
 pub fn sides(roles: &[Option<Result<Boundary, String>>]) -> Vec<Option<Side>> {
     let at = |b: Boundary| roles.iter().position(|r| matches!(r, Some(Ok(x)) if *x == b));
-    let (Some(begin), Some(commit)) = (at(Boundary::Begin), at(Boundary::Commit)) else { return vec![None; roles.len()] };
+    let Some(begin) = at(Boundary::Begin) else { return vec![None; roles.len()] };
+    let commit = at(Boundary::Commit).unwrap_or(roles.len());
     (0..roles.len()).map(|i| if i < begin { Some(Side::Before) } else if i > commit { Some(Side::After) } else { None }).collect()
 }
 
@@ -337,7 +359,7 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
         for f in &calls {
             let schema = f.schema.as_ref().or(db.as_ref());
             if let Some((s, n)) = fns.iter().find(|(s, n)| n.eq_ignore_ascii_case(&f.name) && schema.is_some_and(|x| x.eq_ignore_ascii_case(s))) {
-                return Err(refuse(format!("This statement calls the stored function {s}.{n}. Loupe refuses it in a transaction on MySQL: what a function changes cannot be seen, and a change to a table without transactions would survive Roll Back.")));
+                return Err(refuse(format!("This statement calls the stored function {s}.{n}: on MySQL, what a function changes cannot be seen, and a change to a table without transactions would survive Roll Back.")));
             }
         }
     }
@@ -351,7 +373,7 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
     }
     let no_db = || refuse("This statement names a table without its database, and the transaction has no default database. Write it as database.table, or put USE database before it.".into());
     let mut tables: Vec<(String, String)> = vec![];
-    for t in lex::my_targets(sql).map_err(|m| refuse(format!("{m} Loupe refuses a MySQL change it cannot check, because it could not promise that Roll Back undoes it.")))? {
+    for t in lex::my_targets(sql).map_err(|m| refuse(format!("{m} Loupe cannot check this MySQL change, so it cannot promise that Roll Back undoes it.")))? {
         match t {
             lex::Target::Table(n) => tables.push((n.schema.or_else(|| db.clone()).ok_or_else(no_db)?, n.name)),
             lex::Target::Column { column, among } => {
@@ -442,18 +464,18 @@ async fn my_guarded(c: &mut MySqlConnection, sql: &str, write: bool, db: Option<
         let mut checked = vec![];
         for (s, t, kind, engine, trigger) in rows {
             if kind != "BASE TABLE" {
-                return Err(refuse(format!("{s}.{t} is a view. Loupe refuses changes through views on MySQL: there is no way to confirm that every table behind it can be rolled back. Change the underlying table instead.")));
+                return Err(refuse(format!("{s}.{t} is a view: on MySQL there is no way to confirm that every table behind it can be rolled back.")));
             }
             let engine = engine.unwrap_or_default();
             if !matches!(engine.to_ascii_uppercase().as_str(), "INNODB" | "NDB" | "NDBCLUSTER") {
-                return Err(refuse(format!("{s}.{t} uses the {engine} engine, which has no transactions: Roll Back could not undo a change to it, so Loupe refuses it.")));
+                return Err(refuse(format!("{s}.{t} uses the {engine} engine, which has no transactions: Roll Back could not undo a change to it.")));
             }
             let can = grants.iter().any(|g| trigger_granted(g, &s, &t));
             if !can {
-                return Err(refuse(format!("Cannot check {s}.{t} for triggers: MySQL shows a table's triggers only to accounts with the TRIGGER privilege on it, which this account does not have. A trigger can change a table that Roll Back cannot undo, so Loupe refuses the change rather than assume there are none.")));
+                return Err(refuse(format!("Cannot check {s}.{t} for triggers: MySQL shows a table's triggers only to accounts with the TRIGGER privilege on it, which this account does not have. A trigger can change a table that Roll Back cannot undo, and Loupe does not assume there are none.")));
             }
             if let Some(n) = trigger {
-                return Err(refuse(format!("{s}.{t} has the trigger {n}. Loupe refuses changes to tables with triggers on MySQL: what a trigger changes cannot be seen, and a change to a table without transactions, or outside the database, would survive Roll Back.")));
+                return Err(refuse(format!("{s}.{t} has the trigger {n}: on MySQL, what a trigger changes cannot be seen, and a change to a table without transactions, or outside the database, would survive Roll Back.")));
             }
             checked.push((s, t));
         }
@@ -1037,7 +1059,7 @@ impl Txs {
 
 #[cfg(test)]
 mod tests {
-    use super::{admit, script, sides, Admit, Boundary, Side};
+    use super::{admit, ending, script, sides, Admit, Boundary, Side};
 
     fn judge(engine: &str, sqls: &[&str], open: Option<u64>) -> Vec<String> {
         let sqls: Vec<String> = sqls.iter().map(|s| s.to_string()).collect();
@@ -1097,7 +1119,7 @@ mod tests {
     }
 
     #[test]
-    fn script_wrappers_refused_with_the_reason() {
+    fn script_wrappers_loupe_cannot_stand_in_for_say_why() {
         let why = |e: &str, sqls: &[&str], open: Option<u64>, at: usize, has: &str| {
             let got = judge(e, sqls, open);
             assert!(got[at].contains(has), "{e}: {sqls:?} → statement {}: {}", at + 1, got[at]);
@@ -1112,20 +1134,53 @@ mod tests {
         why("mysql", &["begin", "begin", u, "commit", "commit"], None, 1, "begins inside another");
         why("postgres", &["begin", u, "rollback to savepoint a", "commit"], None, 2, "“ROLLBACK TO SAVEPOINT A”");
         why("mysql", &["commit", u, "begin"], None, 0, "comes before the script's BEGIN (statement 3)");
-        why("postgres", &[u, "begin", u, "commit"], Some(1), 1, "already has a transaction open");
-        why("postgres", &["begin", u], None, 0, "never commits");
+        why("postgres", &[u, "begin", u, "commit"], Some(1), 1, "already has one open");
         why("mysql", &[u, "commit"], None, 1, "never began");
         why("postgres", &["begin isolation level serializable", u, "commit"], None, 0, "kind of transaction");
         why("mysql", &["start transaction read only", u, "commit"], None, 0, "kind of transaction");
         why("mysql", &["start transaction with consistent snapshot", u, "commit"], None, 0, "kind of transaction");
-        why("mysql", &["begin", u, "commit and chain"], None, 2, "“COMMIT AND CHAIN” is refused");
-        why("mysql", &["begin", u, "commit release"], None, 2, "“COMMIT RELEASE” is refused");
-        why("mysql", &["xa start 'x'", u, "commit"], None, 0, "“XA START” is refused");
-        why("postgres", &["begin", u, "commit"], Some(2), 0, "already has a transaction open (2 statements");
+        why("mysql", &["begin", u, "commit and chain"], None, 2, "“COMMIT AND CHAIN”: it controls the transaction itself");
+        why("mysql", &["begin", u, "commit release"], None, 2, "“COMMIT RELEASE”: it controls the transaction itself");
+        why("mysql", &["xa start 'x'", u, "commit"], None, 0, "“XA START”: it controls the transaction itself");
+        why("postgres", &["begin", u, "commit"], Some(2), 0, "already has one open (2 statements");
         // An open transaction with nothing in it yet does not count.
         assert_eq!(judge("postgres", &["begin", u, "commit"], Some(0)), ["begin", "-", "commit"]);
-        // MySQL has no END statement: it is not a COMMIT there.
-        why("mysql", &["begin", u, "end"], None, 0, "never commits");
+    }
+
+    #[test]
+    fn a_begin_without_commit_begins_the_transaction_that_waits_for_commit() {
+        let u = "update t set a = 1 where id = 1";
+        assert_eq!(judge("postgres", &["begin", u], None), ["begin", "-"]);
+        // MySQL has no END statement: it is not a COMMIT there, so the BEGIN stands alone.
+        assert_eq!(judge("mysql", &["begin", u, "end"], None), ["begin", "-", "-"]);
+        let sqls: Vec<String> = [u, "begin", u].iter().map(|s| s.to_string()).collect();
+        assert_eq!(sides(&script("postgres", &sqls, None)), [Some(Side::Before), None, None]);
+    }
+
+    #[test]
+    fn a_lone_commit_or_rollback_ends_the_open_transaction() {
+        for (e, sql, want) in [
+            ("postgres", "commit", Some("commit")),
+            ("postgres", "END", Some("commit")),
+            ("mysql", "COMMIT WORK", Some("commit")),
+            ("postgres", "rollback", Some("rollback")),
+            ("postgres", "abort", Some("rollback")),
+            ("mysql", "ROLLBACK WORK", Some("rollback")),
+            ("mysql", "rollback to savepoint a", None),
+            ("mysql", "commit and chain", None),
+            ("mysql", "end", None),
+            ("postgres", "select 1", None),
+        ] {
+            assert_eq!(ending(e, sql), want, "{e}: {sql}");
+        }
+    }
+
+    #[test]
+    fn postgres_statements_outside_any_transaction_block_run_as_written() {
+        for sql in ["create database x", "drop database if exists x", "create index concurrently i on t (a)", "drop index concurrently i", "alter system set work_mem = '8MB'", "create tablespace s location '/x'"] {
+            assert!(admit("postgres", sql).unwrap_err().contains("inside a transaction block"), "{sql}");
+        }
+        assert_eq!(admit("postgres", "create index i on t (a)"), Ok(Admit::Schema));
     }
 
     #[test]
@@ -1252,17 +1307,17 @@ mod tests {
             assert_eq!(my_set(sql), None, "{sql}");
         }
         for (sql, why) in [
-            ("SET @a = 1, autocommit = 0", "SET autocommit is refused in a transaction: it commits"),
-            ("SET @a = 1, @@session.autocommit = 0", "SET autocommit is refused"),
-            ("SET @a = 1, GLOBAL x = 1", "SET GLOBAL is refused"),
-            ("SET @@global.sql_mode = ''", "@@global.… is refused"),
-            ("SET PERSIST max_connections = 1", "SET PERSIST is refused"),
+            ("SET @a = 1, autocommit = 0", "SET autocommit: it commits"),
+            ("SET @a = 1, @@session.autocommit = 0", "SET autocommit: it commits"),
+            ("SET @a = 1, GLOBAL x = 1", "SET GLOBAL changes the server's settings"),
+            ("SET @@global.sql_mode = ''", "@@global.… changes the server's settings"),
+            ("SET PERSIST max_connections = 1", "SET PERSIST changes the server's settings"),
             ("SET sql_log_bin = 0", "binary log"),
             ("SET tx_isolation = 'SERIALIZABLE'", "isolate"),
             ("SET some_unknown_setting = 1", "does not know what this setting does"),
-            ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "SET TRANSACTION is refused"),
-            ("SET PASSWORD = 'x'", "SET PASSWORD is refused"),
-            ("SET DEFAULT ROLE ALL TO u", "SET DEFAULT is refused"),
+            ("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE", "SET TRANSACTION changes the kind of transaction"),
+            ("SET PASSWORD = 'x'", "SET PASSWORD changes the account"),
+            ("SET DEFAULT ROLE ALL TO u", "SET DEFAULT changes the account"),
             ("SET @a = 1,", "after the last comma"),
             ("SET @a =", "@a has no value"),
             ("SET @a 1", "Expected = after @a"),
@@ -1357,11 +1412,11 @@ mod tests {
             ("create temp table x (a int) on commit delete rows", "only ON COMMIT DROP"),
             ("create temp table x (a int) with (fillfactor = 70)", "after the column list"),
             ("create temp table x (a int) tablespace t", "after the column list"),
-            ("create temp table x partition of t for values in (1)", "list the columns"),
-            ("create temp table x of some_type", "list the columns"),
+            ("create temp table x partition of t for values in (1)", "is not a column list"),
+            ("create temp table x of some_type", "is not a column list"),
             ("create temp table public.x (a int)", "without “public.”"),
             ("create global temp table x (a int)", "GLOBAL TEMPORARY is deprecated"),
-            ("create temp view v as select 1", "temporary tables only"),
+            ("create temp view v as select 1", "only temporary tables"),
             ("create temp table x (a)", "Column a has no type"),
             ("create temp table x (a numeric(p))", "numbers in parentheses"),
             ("create temp table x (a int", "column list is not closed"),

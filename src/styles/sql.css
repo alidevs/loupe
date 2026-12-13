@@ -680,7 +680,7 @@
   font-size: var(--fs-3);
   color: var(--fg-2);
 }
-/* Run Script: what each change became, and the run in one sentence once it is over. */
+/* SQL run as written: what each change became, and the run in one sentence once it is over. */
 .bx-c.fate-committed {
   color: var(--good);
 }
@@ -1049,7 +1049,7 @@
   color: var(--warn);
   font-weight: 500;
 }
-/* Run Script's confirmation (src/sql/Script.tsx) and Smart Run's (WriteMode.tsx): what changes first, then what stops
+/* The confirmations before SQL runs as written (src/sql/Script.tsx) and in a transaction (WriteMode.tsx): what changes first, then what stops
    it; the statements sit in a disclosure. Quiet text is --fg-3, never the accent: the accent reads as an alarm here. */
 .cs.az.wm.mg {
   width: 640px;

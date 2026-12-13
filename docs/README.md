@@ -1,7 +1,7 @@
 # Loupe documentation
 
 - [Features](features.md): connections, browsing, SQL, dashboards, plans, timeline, drift, sessions.
-- [How SQL runs](execution.md): Smart Run, transactions, Run Script, cancellation and unknown outcomes.
+- [How SQL runs](execution.md): one Run, transactions, SQL that runs as written, cancellation and unknown outcomes.
 - [Loupe MCP](mcp.md): connecting coding agents, permissions, exports and tools.
 - [Security model](security.md): what Loupe stores, where, and what it enforces.
 - [Architecture](architecture.md): how the app is put together.

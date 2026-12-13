@@ -2,7 +2,7 @@
 // what they are doing: it waits, listed above the workspace (HandoffBar), until they open it, then becomes a new query
 // page of the connection's tab, marked as the agent's. Nothing else happens: no statement runs, nothing connects, no
 // permission changes. A tab that is not connected opens the page once the user connects it.
-// Running it goes through the query page as anything typed there would: Smart Run, Run Script, transactions.
+// Running it goes through the query page as anything typed there would: one Run, the same checks and confirmations.
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";

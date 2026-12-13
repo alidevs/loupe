@@ -8,7 +8,7 @@ Read this before adding or changing any text a person (or an agent, through Loup
 
 | Principle | Write | Not |
 |---|---|---|
-| Say what happened, what did not, and what to do next. | Nothing ran; your open transaction is unchanged. Fix the statement, or choose Run Script in the Run menu. | Run failed. |
+| Say what happened, what did not, and what to do next. | Nothing ran; your open transaction is unchanged. Commit or Roll Back it, then Run again. | Run failed. |
 | Keep an uncertain outcome uncertain. | Outcome unknown: COMMIT was sent, but its outcome could not be confirmed. The changes may or may not have been committed. Check the data before running anything again. | Failed. / Rolled back. |
 | Name the risk plainly. | Always encrypt; the certificate is not checked. | Secure connection. |
 | Name the object, the effects and whether it can be undone. | Delete “orders-prod”? Its session closes and its tab goes away. The saved password is removed from the Keychain. This cannot be undone. | Delete? |
@@ -36,7 +36,7 @@ Text about agents never understates what an agent can do. Any program running as
 ## Mechanics
 
 - **English**: American spelling (canceled, labeled, summarize, color).
-- **Case**: menus (the menu bar and every context menu) use title case: “Close Page”, “Pin to Sidebar”, “Edit Connection…”. Everything inside the window uses sentence case: buttons, headings, labels, tabs, badges, tooltips. Loupe's command and feature names keep their capitals anywhere: Commit, Roll Back, Smart Run, Run Script, Explain, Analyze…, Production, AI Access, AI Activity, Loupe MCP, Liquid Glass.
+- **Case**: menus (the menu bar and every context menu) use title case: “Close Page”, “Pin to Sidebar”, “Edit Connection…”. Everything inside the window uses sentence case: buttons, headings, labels, tabs, badges, tooltips. Loupe's command and feature names keep their capitals anywhere: Commit, Roll Back, Explain, Analyze…, Production, AI Access, AI Activity, Loupe MCP, Liquid Glass.
 - **Command names in prose**: capitalised when they mean the control (“choose Commit or Roll Back”), lowercase as plain verbs (“the transaction was rolled back”).
 - **Ellipsis**: the single character “…”, and only on a command that asks for more before it acts (“Delete…”, “Analyze…”, “Import connections…”). Progress text ends in “…” too (“Loading…”).
 - **Failures**: “Could not …”. “Cannot” states a rule or a capability (“Views cannot be edited.”). No contractions in errors, warnings or transaction text; neutral labels may use them (“Can't tell”).
@@ -73,7 +73,7 @@ Text about agents never understates what an agent can do. Any program running as
 | A new SQL page | New query | New SQL Query, SQL editor |
 | Rows of a table | Browse rows | Open in Browser |
 | Make permanent / undo | Commit / Roll Back | Rollback, Revert |
-| Smart Run's ways to run (Run menu items) | Current Statement, Selected SQL, Checked Statements, Entire Script | Run All, Run Checked |
+| Which statements to run (Run menu items) | Current Statement, Selected SQL, Checked Statements, Entire Script | Run All, Run Checked |
 | A statement that was not executed | Not run | Skipped (unless it was), Handled |
 | BEGIN or COMMIT that Loupe holds back | Not sent | Handled by Loupe |
 | SQL NULL | NULL | Null, empty value, unset |

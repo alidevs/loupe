@@ -1,5 +1,5 @@
-// Writing from a query page: the confirmation shown before a run (Production, a change to every row of a table, or a
-// statement Smart Run cannot hold), and the confirmation before a Production commit. One click decides: nothing to
+// Writing from a query page: the confirmation shown before a run in the page's transaction (Production, a change to
+// every row of a table), and the confirmation before a Production commit. One click decides: nothing to
 // type or tick. Cancel holds the focus in both sheets, Escape cancels, Enter never reaches a confirm button it is not
 // on, and a confirm acts once, so neither a shortcut nor a double click can run or commit a change twice or on its own.
 import { useEffect, useRef, useState } from "react";
@@ -95,23 +95,20 @@ const kindOf = (p: Checked) =>
   p.boundary ? "" : p.write ? "Changes data" : p.schema ? "Changes the schema" : p.vars ? "Sets variables" : p.session ? "Changes the session" : p.temp ? "Creates a temporary table" : pendingRead(p) ? "Reads pending changes" : "Reads";
 
 /**
- * Before a write run: where it goes, what each statement does, then only what this run needs said — a change outside
- * the script's own BEGIN … COMMIT, statements without WHERE — and the statements themselves in a disclosure. What Smart
- * Run cannot hold in its transaction is said once per reason, and nothing runs: Smart Run never hands over to Run Script.
+ * Before a run in the page's transaction: where it goes, what each statement does, then only what this run needs said
+ * — a change outside the script's own BEGIN … COMMIT, statements without WHERE — and the statements themselves in a
+ * disclosure. (What the transaction cannot hold never reaches this sheet: it runs as written, sql/Script.tsx.)
  */
 export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }: { conn: ConnConfig; database: string; pieces: Checked[]; pending: Pending | null; onRun: () => void; onClose: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
-  const refused = pieces.filter((p) => p.refused);
   const { sent, confirm } = useSheet(onClose, cancel, onRun);
   const prod = conn.environment === "production";
-  const mv = refused.length ? [] : moved(pieces);
-  const wide = refused.length ? [] : pieces.filter((p) => p.write && unbounded(p.sql, conn.engine));
-  const locks = refused.length ? [] : pieces.filter((p) => p.schema);
+  const mv = moved(pieces);
+  const wide = pieces.filter((p) => p.write && unbounded(p.sql, conn.engine));
+  const locks = pieces.filter((p) => p.schema);
   const handled = pieces.filter((p) => p.boundary);
   const sends = pieces.filter((p) => !p.boundary);
   const kinds = [...new Set(sends.map(kindOf))].map((k) => [k, sends.filter((p) => kindOf(p) === k)] as const);
-  // Each reason once, with the statements it stops.
-  const reasons = [...new Set(refused.map((p) => p.refused!))].map((why) => [why, refused.filter((p) => p.refused === why)] as const);
   const one = (ps: Checked[], a: string, b: string) => (ps.length === 1 ? a : b);
   return createPortal(
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -119,7 +116,7 @@ export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }
         <Banner conn={conn} />
         <div className="cs-head">
           <div className="cs-title" id="wm-title">
-            <PencilSimple size={14} /> {refused.length ? "Smart Run cannot run this" : mv.length ? "Run as one transaction?" : sends.length === 1 ? "Run in a transaction?" : `Run ${sends.length} statements in a transaction?`}
+            <PencilSimple size={14} /> {mv.length ? "Run as one transaction?" : sends.length === 1 ? "Run in a transaction?" : `Run ${sends.length} statements in a transaction?`}
           </div>
           <div className="mg-meta">
             {conn.name} <EnvBadge env={conn.environment} /> <span className="mg-sep">·</span> <span className="mono">{database}</span>
@@ -131,50 +128,13 @@ export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }
           </div>
         </div>
         <div className="cs-body" id="wm-body">
-          {refused.length > 0 ? (
-            <>
-              <div className="mg-banner warn">
-                <WarningCircle size={14} weight="fill" />
-                <div>
-                  <span>
-                    Smart Run holds every change in one transaction for your Commit or Roll Back. {refused.length === 1 ? "This statement cannot run that way:" : `${refused.length} statements cannot run that way:`}
-                  </span>
-                  <ul>
-                    {reasons.slice(0, 3).map(([why, ps]) => (
-                      <li key={why}>
-                        <Tags ns={ps.map((p) => p.n)} /> {why}
-                      </li>
-                    ))}
-                  </ul>
-                  {reasons.length > 3 && (
-                    <details className="mg-plan">
-                      <summary>
-                        <CaretRight size={9} weight="bold" /> {reasons.length - 3} more {reasons.length === 4 ? "reason" : "reasons"}
-                      </summary>
-                      <ul>
-                        {reasons.slice(3).map(([why, ps]) => (
-                          <li key={why}>
-                            <Tags ns={ps.map((p) => p.n)} /> {why}
-                          </li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-                </div>
-              </div>
-              <p className="mg-dim">
-                Nothing ran{pending ? "; your open transaction is unchanged" : ""}. Fix {one(refused, "the statement", "these statements")}, or, if the script should control its own commits, choose Run Script in the Run menu: it runs as written, with no Commit or Roll Back.
-              </p>
-            </>
-          ) : (
-            <ul className="mg-sum">
-              {kinds.map(([k, ps]) => (
-                <li key={k}>
-                  {k} {tags(ps)}
-                </li>
-              ))}
-            </ul>
-          )}
+          <ul className="mg-sum">
+            {kinds.map(([k, ps]) => (
+              <li key={k}>
+                {k} {tags(ps)}
+              </li>
+            ))}
+          </ul>
           {mv.length > 0 && (
             <div className="mg-risk">
               <WarningCircle size={14} weight="fill" />
@@ -202,59 +162,52 @@ export function WriteConfirm({ conn, database, pieces, pending, onRun, onClose }
               </span>
             </p>
           )}
-          {!refused.length &&
-            pieces
-              .filter((p) => p.risk)
-              .map((p) => (
-                <p key={`risk${p.n}`} className="mg-banner warn">
-                  <WarningCircle size={14} weight="fill" />
-                  <span>
-                    {tags([p])} {p.risk}
-                  </span>
-                </p>
+          {pieces
+            .filter((p) => p.risk)
+            .map((p) => (
+              <p key={`risk${p.n}`} className="mg-banner warn">
+                <WarningCircle size={14} weight="fill" />
+                <span>
+                  {tags([p])} {p.risk}
+                </span>
+              </p>
+            ))}
+          <ul className="mg-notes">
+            <li>
+              Nothing commits until you choose Commit. A failed statement, a canceled run, or {duration(pending?.idleMs ?? TX_IDLE.ms)} with nothing running rolls everything back.
+            </li>
+            {handled.length > 0 && <li>{handled.length === 1 ? "The script's BEGIN is not sent: Loupe's transaction stands in for it, and stays open for your Commit." : "The script's BEGIN and COMMIT are not sent: Loupe's transaction stands in for them."}</li>}
+            {pieces.some((p) => p.vars) && <li>@variables end with the transaction; Roll Back does not undo the assignments.</li>}
+            {pieces.some((p) => p.temp) && <li>Temporary tables end with the transaction.</li>}
+            {pieces.some((p) => p.session) && <li>USE and session settings last until the transaction ends, on its own connection only.</li>}
+          </ul>
+          <details className="mg-plan">
+            <summary>
+              <CaretRight size={9} weight="bold" /> Statements <span className="mg-dim">{pieces.length}</span>
+            </summary>
+            <ol className="mg-steps">
+              {pieces.map((p) => (
+                <li key={p.n} className={p.boundary ? "skip" : ""}>
+                  <div className="mg-row">
+                    <span className="mg-n">{p.n}</span>
+                    {p.boundary ? <span className="mono mg-obj">{p.sql.trim().replace(/;$/, "")}</span> : <span className="mg-kind">{kindOf(p)}</span>}
+                    {p.boundary && <span className="mg-dim">not sent</span>}
+                    {p.outside && !p.boundary && <span className="mg-dim">{p.outside} the script's transaction</span>}
+                  </div>
+                  {!p.boundary && <pre className="az-sql mono">{p.sql.trim()}</pre>}
+                </li>
               ))}
-          {!refused.length && (
-            <ul className="mg-notes">
-              <li>
-                Nothing commits until you choose Commit. A failed statement, a canceled run, or {duration(pending?.idleMs ?? TX_IDLE.ms)} with nothing running rolls everything back.
-              </li>
-              {handled.length > 0 && <li>The script's BEGIN and COMMIT are not sent: Loupe's transaction stands in for them.</li>}
-              {pieces.some((p) => p.vars) && <li>@variables end with the transaction; Roll Back does not undo the assignments.</li>}
-              {pieces.some((p) => p.temp) && <li>Temporary tables end with the transaction.</li>}
-              {pieces.some((p) => p.session) && <li>USE and session settings last until the transaction ends, on its own connection only.</li>}
-            </ul>
-          )}
-          {!refused.length && (
-            <details className="mg-plan">
-              <summary>
-                <CaretRight size={9} weight="bold" /> Statements <span className="mg-dim">{pieces.length}</span>
-              </summary>
-              <ol className="mg-steps">
-                {pieces.map((p) => (
-                  <li key={p.n} className={p.boundary ? "skip" : ""}>
-                    <div className="mg-row">
-                      <span className="mg-n">{p.n}</span>
-                      {p.boundary ? <span className="mono mg-obj">{p.sql.trim().replace(/;$/, "")}</span> : <span className="mg-kind">{kindOf(p)}</span>}
-                      {p.boundary && <span className="mg-dim">not sent</span>}
-                      {p.outside && !p.boundary && <span className="mg-dim">{p.outside} the script's transaction</span>}
-                    </div>
-                    {!p.boundary && <pre className="az-sql mono">{p.sql.trim()}</pre>}
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
+            </ol>
+          </details>
         </div>
         <div className="cs-foot">
           <button ref={cancel} className="btn" onClick={onClose}>
-            {refused.length ? "Close" : "Cancel"}
+            Cancel
           </button>
-          {!refused.length && (
-            <button className="btn primary wm-go" disabled={sent} onClick={confirm}>
-              <PencilSimple size={12} />
-              {prod ? "Confirm & Run" : mv.length ? "Run as one transaction" : sends.length === 1 ? "Run in transaction" : `Run ${sends.length} in transaction`}
-            </button>
-          )}
+          <button className="btn primary wm-go" disabled={sent} onClick={confirm}>
+            <PencilSimple size={12} />
+            {prod ? "Confirm & Run" : mv.length ? "Run as one transaction" : sends.length === 1 ? "Run in transaction" : `Run ${sends.length} in transaction`}
+          </button>
         </div>
       </div>
     </div>,

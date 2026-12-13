@@ -12,9 +12,9 @@ Open a connection and browse with column profiles (proportions for categories, h
 
 The editor completes tables and columns, formats PostgreSQL and MySQL, and runs one statement or a whole script. A new query page is all editor; results open below once something runs, at a split you can drag. Drop a `.sql` file on the editor to open it: into an empty page, otherwise into a new one, never run.
 
-Reads run read-only, enforced by the server. A change runs in a transaction that waits for you: a bar above the workspace says what is uncommitted and offers Commit or Roll Back, and closing the page, disconnecting or quitting asks first. Production asks once before a change runs and once before it commits. **Run Script** runs a script the way the mysql or psql client would, with its own transactions. [How SQL runs](execution.md) describes both in full.
+Reads run read-only, enforced by the server. A change runs in a transaction that waits for you: a bar above the workspace says what is uncommitted and offers Commit or Roll Back, and closing the page, disconnecting or quitting asks first. Production asks once before a change runs and once before it commits. There is one **Run**: what that transaction cannot hold (MySQL schema changes, a script's own savepoints or several transaction blocks, tables without transactions …) runs as written, the way the mysql or psql client would, with its own commits, and its results say what was committed. [How SQL runs](execution.md) describes it in full.
 
-**Query History** (<kbd>⌘Y</kbd>) keeps every statement you ran, and every Run Script run under Script runs.
+**Query History** (<kbd>⌘Y</kbd>) keeps every statement you ran, and every run of SQL as written under Script runs.
 
 Query pages are saved as you type, each connection's in its own file in Loupe's data folder. Quitting with <kbd>⌘Q</kbd>, the menu, the Dock or by closing the last window waits until the last change is saved. A quit sent by a script or another app (`osascript -e 'quit app "Loupe"'`) ends Loupe without waiting or asking: up to half a second of typing may not be saved, and open transactions are not asked about (the server rolls them back when their connection closes).
 

@@ -137,7 +137,7 @@ Needs the user's “Allow agents to export results to files” (and its Producti
         ),
         Tool::new(
             "open_in_loupe",
-            "Hand SQL (one statement or a whole script) to Loupe's window, for the user to review and run there. Loupe never switches what the user is working on: the SQL waits, listed above their workspace, until they open it in a query page. Nothing runs, nothing connects, and no permission changes: running it is the user's choice, with Loupe's usual checks and confirmations (Smart Run, Run Script, transactions, Production safeguards). \
+            "Hand SQL (one statement or a whole script) to Loupe's window, for the user to review and run there. Loupe never switches what the user is working on: the SQL waits, listed above their workspace, until they open it in a query page. Nothing runs, nothing connects, and no permission changes: running it is the user's choice, with Loupe's usual checks and confirmations (a transaction that waits for their Commit where Roll Back can undo the change, Production safeguards). \
 The page says the SQL came from this agent and shows the connection and whether it is Production. It runs in `database`, else the connection's configured database (as execute_query). Never replaces an open query; the same SQL sent again is not added twice. Returns whether it is waiting for the user and whether the connection is connected in Loupe.",
             schema(
                 conn_props(json!({
@@ -1464,6 +1464,81 @@ mod tests {
         assert_eq!(rows, 0, "nothing committed");
         admin.execute("begin read write; drop table loupe_revoke_lab; commit").await.unwrap();
         s.close().await;
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// An agent's MySQL write with Read & write: committed on a table Roll Back can undo; refused before it runs on a
+    /// table without transactions or with a trigger (nothing changed, and the agent is told to hand it to the user);
+    /// rolled back once the connection is Read-only again. Against the dev MySQL (`docker compose -f
+    /// dev/docker-compose.yml up -d`); `cargo test mcp::tools -- --ignored`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore]
+    async fn agent_writes_commit_only_where_roll_back_can_undo_them() {
+        use sqlx::{Connection, Executor};
+        let root = ConnConfig { engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, user: "root".into(), ssl: "prefer".into(), ..Default::default() };
+        let mut admin = sqlx::MySqlConnection::connect_with(&db::my_options(&root, "mysql", "root-dev")).await.unwrap();
+        for s in [
+            "drop database if exists agent_write_lab",
+            "drop user if exists agent_rw",
+            "create database agent_write_lab",
+            "create user agent_rw identified by 'agent-rw'",
+            "grant all on agent_write_lab.* to agent_rw",
+            "create table agent_write_lab.t (id int primary key) engine=InnoDB",
+            "create table agent_write_lab.m (id int primary key) engine=MyISAM",
+            "create table agent_write_lab.g (id int primary key) engine=InnoDB",
+            "create table agent_write_lab.log (id int) engine=MyISAM",
+            "create trigger agent_write_lab.g_ai after insert on agent_write_lab.g for each row insert into agent_write_lab.log values (new.id)",
+        ] {
+            admin.execute(s).await.unwrap_or_else(|e| panic!("{s}: {e}"));
+        }
+        let cfg = ConnConfig { id: "t-agent-w".into(), name: "t".into(), engine: "mysql".into(), host: "127.0.0.1".into(), port: 53316, database: "agent_write_lab".into(), user: "agent_rw".into(), ssl: "prefer".into(), environment: Some("local".into()), ..Default::default() };
+        let home = std::env::temp_dir().join(format!("loupe-agent-w-{}", uuid::Uuid::new_v4()));
+        let m = Mcp::default();
+        *m.dir.lock().unwrap() = home.clone();
+        settings::store(&home, std::slice::from_ref(&cfg)).unwrap();
+        m.session_writes.lock().unwrap().insert(cfg.id.clone());
+        m.save(|p| {
+            p.enabled = true;
+            p.permissions.insert(cfg.id.clone(), Permission::Write);
+            p.clients.push(super::super::Client { id: "w".into(), kind: "omp".into(), created_at: 1 });
+        })
+        .unwrap();
+        let s = Arc::new(crate::db::open_as(&cfg, "agent_write_lab", "agent-rw", 2, true).await.unwrap());
+        let agent = super::super::test_session(&m, "w", "");
+        let write = |sql: &'static str| {
+            let (agent, cfg, s) = (agent.clone(), cfg.clone(), s.clone());
+            async move {
+                let rid = uuid::Uuid::new_v4().to_string();
+                let check = agent.clone();
+                let work = exec::write(&cfg, &s, "agent-rw", &agent.m.reg, sql, &[], false, 10, &rid, 30_000, move || check.may_commit("t-agent-w", guard::Class::Write));
+                agent.tracked(&cfg, "execute_query", "INSERT", Some(sql), true, &CancellationToken::new(), work, &rid).await.map(|e| e.affected).map_err(|f| (f.status, f.message))
+            }
+        };
+        async fn count(admin: &mut sqlx::MySqlConnection, table: &str) -> i64 {
+            sqlx::query_scalar(&format!("select count(*) from agent_write_lab.{table}")).fetch_one(admin).await.unwrap()
+        }
+
+        assert_eq!(write("insert into t values (1)").await, Ok(1));
+        assert_eq!(count(&mut admin, "t").await, 1, "committed");
+        for (sql, why) in [("insert into m values (1)", "uses the MyISAM engine"), ("insert into g values (1)", "has the trigger g_ai")] {
+            let (_, message) = write(sql).await.unwrap_err();
+            assert!(message.starts_with("Not run:") && message.contains(why) && message.contains("Ask the user to run it in Loupe"), "{sql}: {message}");
+        }
+        assert_eq!((count(&mut admin, "m").await, count(&mut admin, "g").await, count(&mut admin, "log").await), (0, 0, 0), "nothing ran");
+
+        // Read-only again: the write is not committed.
+        m.save(|p| {
+            p.permissions.insert(cfg.id.clone(), Permission::Read);
+        })
+        .unwrap();
+        let (_, message) = write("insert into t values (2)").await.unwrap_err();
+        assert!(message.contains("Permission denied") || message.contains("rolled back"), "{message}");
+        assert_eq!(count(&mut admin, "t").await, 1, "nothing more committed");
+
+        s.close().await;
+        for s in ["drop database agent_write_lab", "drop user agent_rw"] {
+            admin.execute(s).await.unwrap();
+        }
         std::fs::remove_dir_all(&home).unwrap();
     }
 }
