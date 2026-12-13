@@ -271,11 +271,6 @@
 .spin {
   animation: sql-spin 0.8s linear infinite;
 }
-@keyframes sql-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
 .sql-more .link {
   color: var(--accent-text);
 }

@@ -1,6 +1,6 @@
 import { memo, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { CaretRight, ClockCounterClockwise, Code, Database as DbIcon, Eye, MagnifyingGlass, PushPin, Table as TableIcon } from "@phosphor-icons/react";
+import { ArrowClockwise, CaretRight, ClockCounterClockwise, Code, Database as DbIcon, Eye, MagnifyingGlass, PushPin, Table as TableIcon } from "@phosphor-icons/react";
 import { titleOf, type Database, type Engine, type Table } from "../data/model";
 import { useLive } from "../data/live";
 import { SIDEBAR_WIDTH, useSettings } from "../data/settings";
@@ -8,7 +8,7 @@ import { count } from "../lib/format";
 import { openSqlEditor, recordOf, useDb, useLoc, useStore } from "../store";
 import { startDrag } from "../ui/drag";
 import { menuKey } from "../ui/ContextMenu";
-import { databaseMenu, stalePinMenu, tableMenu } from "./menus";
+import { refreshTables, sidebarMenu, stalePinMenu, tableMenu, useRefreshing } from "./menus";
 import { movePin, pinKey, usePins, type Pin } from "./pins";
 
 export { INSERT_EVENT } from "./menus";
@@ -250,12 +250,17 @@ export function Sidebar() {
   };
 
   const width = useSettings((s) => s.sidebarWidth);
+  const refreshing = useRefreshing((s) => !!s[conn.id]);
 
   return (
-    <aside className="sidebar">
-      <div className="side-db" onContextMenu={(e) => (e.preventDefault(), databaseMenu(e, db.name))} data-tip={`${db.name}\nRight-click for a new query in it`}>
+    // Right-click anywhere a table or a field does not answer it: the sidebar's own menu, never the web view's (whose Reload reloads all of Loupe).
+    <aside className="sidebar" onContextMenu={(e) => !e.defaultPrevented && !(e.target as Element).closest("input") && (e.preventDefault(), sidebarMenu(e, db.name, conn.id))}>
+      <div className="side-db" data-tip={`${db.name}\nRight-click for a new query in it`}>
         <DbIcon size={13} className="ico" />
         <span className="nm">{db.name}</span>
+        <button className={`btn icon reload${refreshing ? " busy" : ""}`} aria-label="Refresh tables" data-tip={refreshing ? "Reading the tables…" : "Refresh tables"} onClick={() => void refreshTables(conn.id)}>
+          <ArrowClockwise size={13} />
+        </button>
         <button className="btn icon" aria-label={`New query in ${db.name}`} data-tip="New query in this database" onClick={() => openSqlEditor(db.name)}>
           <Code size={13} />
         </button>

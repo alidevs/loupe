@@ -38,7 +38,9 @@ export const savedScroll = (scope: string, gridKey: string) => scrolls.get(`${sc
 
 /** Server-side pages of one table: first page on change, more on demand, stale requests cancelled. `where` is the filter bar's SQL condition. */
 export function usePages(conn: string, db: Database, t: Table, filters: Filter[], sort: { col: string; dir: 1 | -1 } | undefined, where = "") {
-  const key = JSON.stringify([conn, t.id, filters, sort, where]);
+  // The table's columns are part of it: rows read before a column was added, dropped or retyped (Refresh Tables) would show
+  // it wrong, so they are read again, staying on screen until the answer replaces them.
+  const key = JSON.stringify([conn, t.id, t.columns.map((c) => `${c.name} ${c.type}`), filters, sort, where]);
   // What a return to this tab brought back, decided once, at the first render: the mount acts on the very state the page
   // shows. (Read again in the effect, it could be another page's, parked in the same commit: closing a page and opening
   // its table again at once.)

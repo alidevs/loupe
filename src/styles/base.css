@@ -258,6 +258,20 @@ textarea {
   padding: 0;
   justify-content: center;
 }
+/* A reload in flight: its button's arrow turns (Browse rows, the sidebar's tables). */
+.reload.busy svg {
+  animation: sql-spin 0.8s linear infinite;
+}
+@keyframes sql-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reload.busy svg {
+    animation: none;
+  }
+}
 .btn[disabled] {
   opacity: 0.35;
   pointer-events: none;
