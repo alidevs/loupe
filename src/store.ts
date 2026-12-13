@@ -60,7 +60,7 @@ export interface Page {
 }
 
 /** The fields that belong to one page. A new per-page field is added here and in State, nowhere else. */
-const PAGE = ["history", "cursor", "marks", "filters", "where", "sort", "selection"] as const;
+const PAGE = ["history", "cursor", "marks", "filters", "where", "sort", "selection", "transposed"] as const;
 export type PageWork = Pick<State, (typeof PAGE)[number]>;
 /** The fields that belong to one connection tab: its pages (the active one's fields included) and its layout. */
 const WORK = [...PAGE, "inspector", "hidden", "widths", "pages", "page"] as const;
@@ -81,6 +81,8 @@ export interface State {
   widths: Record<string, number>;
   /** Selected rows per grid (gridKey), in selection order. The focused row stays loc.pk (Browse). */
   selection: Record<string, { keys: string[]; anchor: string | null }>;
+  /** Grids shown transposed (one row per column), by grid: switching back and forth never runs anything. */
+  transposed: Record<string, boolean>;
   /** The active tab's pages in strip order; the active one has no `work` (its fields are the ones above). */
   pages: Page[];
   /** Id of the active page. */
@@ -166,7 +168,7 @@ const newPageId = () => `p${Date.now().toString(36)}${(++pageSeq).toString(36)}`
 const lastSeen = new Map<string, number>();
 
 /** A page showing `at`, with nothing else in it yet. */
-const freshPage = (at: Loc): PageWork => ({ history: [at], cursor: 0, marks: [], filters: {}, where: {}, sort: {}, selection: {} });
+const freshPage = (at: Loc): PageWork => ({ history: [at], cursor: 0, marks: [], filters: {}, where: {}, sort: {}, selection: {}, transposed: {} });
 
 /** A tab's workspace before anything was opened in it: one page. */
 export const freshWork = (conn: string, at: Partial<Loc> = {}): Work => {

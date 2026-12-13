@@ -1,7 +1,7 @@
 // The grid's cell cursor, apart from the screen: which cells a cursor and a ⇧-range cover, and the text ⌘C writes for them.
 import type { Value } from "../data/api";
 import { KEY, type Column, type Row } from "../data/model";
-import { cellText, formatGrid } from "../lib/export";
+import { cellText, formatGrid, formatRows } from "../lib/export";
 
 /** The cell cursor: its column on the focused row, and where a ⇧-range began (absent for a single cell). */
 export interface Cursor {
@@ -35,14 +35,17 @@ export function rangeOf(sorted: Row[], cols: Column[], focused: string | null, c
  * What ⌘C writes for a range. One cell: its value exactly as loaded and nothing else (no quotes, whatever it holds);
  * NULL has no text, so null: the caller says so and leaves the clipboard alone. Several cells: the app's TSV
  * (lib/export.ts, the same quoting as Copy as TSV) without a header row, rows joined by newlines with none at the end.
- * NULL is an empty field there, and an empty string is "".
+ * NULL is an empty field there, and an empty string is "". `flip`: the grid is transposed, so the text is too (a line per column).
  */
-export function rangeText(sorted: Row[], cols: Column[], r: CellRange): string | null {
+export function rangeText(sorted: Row[], cols: Column[], r: CellRange, flip = false): string | null {
   if (isSingle(r)) {
     const v = sorted[r.r0][cols[r.c0].name] as Value | undefined;
     return v == null ? null : cellText(v);
   }
-  return formatGrid(cols.slice(r.c0, r.c1 + 1), sorted.slice(r.r0, r.r1 + 1), "tsv", false).slice(0, -1);
+  const rows = sorted.slice(r.r0, r.r1 + 1);
+  const fields = cols.slice(r.c0, r.c1 + 1);
+  if (!flip) return formatGrid(fields, rows, "tsv", false).slice(0, -1);
+  return formatRows(rows.map((_, i) => ({ name: String(i), category: "text" })), fields.map((c) => rows.map((x) => x[c.name] as Value)), "tsv", { headers: false }).slice(0, -1);
 }
 
 /** A row's height (.gr in browse.css, border included): rows are laid out at fixed offsets, so only the ones near the
@@ -55,8 +58,8 @@ const OVERSCAN = 8;
  * ones and at least OVERSCAN either side. The start moves in OVERSCAN steps, so small scrolls render nothing new. At the
  * top the window is not stretched below to make up for the rows above that do not exist.
  */
-export function rowWindow(top: number, height: number, n: number): [start: number, end: number] {
-  const first = Math.max(0, Math.floor(top / ROW_H));
+export function rowWindow(top: number, height: number, n: number, pitch = ROW_H): [start: number, end: number] {
+  const first = Math.max(0, Math.floor(top / pitch));
   const start = Math.floor(first / OVERSCAN) * OVERSCAN - OVERSCAN;
-  return [Math.min(Math.max(0, start), n), Math.min(n, start + Math.ceil(height / ROW_H) + 3 * OVERSCAN)];
+  return [Math.min(Math.max(0, start), n), Math.min(n, start + Math.ceil(height / pitch) + 3 * OVERSCAN)];
 }

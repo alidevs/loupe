@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, BracketsCurly, CaretDown, ChartBar, Code, Copy, DownloadSimple, EyeSlash, Key, FunnelSimple, FunnelSimpleX, PencilSimple, SortAscending, SortDescending, X } from "@phosphor-icons/react";
+import { ArrowDown, ArrowUp, ArrowUpRight, BracketsCurly, CaretDown, ChartBar, Code, Copy, DownloadSimple, EyeSlash, Key, FunnelSimple, FunnelSimpleX, PencilSimple, SortAscending, SortDescending, Swap, X } from "@phosphor-icons/react";
 import type { ExportFormat } from "../data/api";
 import type { Column, Database, Row, Table } from "../data/model";
 import { KEY, tableById } from "../data/model";
@@ -61,6 +61,8 @@ const salientOf = new WeakMap<Row[], { t: Table; v: Record<string, (string | num
 const indexOf = new WeakMap<Row[], Map<string, number>>();
 // Each grid's last measured height (by gridKey), so a grid shown again renders the right rows the first time.
 const heights = new Map<string, number>();
+/** A row's width when the grid is transposed (a column per row): fixed, so only the rows near the view are rendered. */
+const FLIP_W = 200;
 
 const TONE_FILL: Record<string, string> = { good: "var(--good)", warn: "var(--warn)", bad: "var(--bad)" };
 // Unranked categories: one ink, stepping lighter, so proportion reads without inventing colours.
@@ -211,6 +213,18 @@ interface GridProps {
   scrollKey?: string;
   /** One of several results shown in turn (a batch): coming back to it keeps its scroll position and selected rows. */
   keepState?: boolean;
+  /** Where the transposed switch is kept (store.transposed), when the grid shares it with others: a query page's results. Default: gridKey. */
+  transposeKey?: string;
+}
+
+/** The toolbar switch between rows as rows and rows as columns. Nothing runs: the grid lays out the rows it has. */
+export function TransposeButton({ k }: { k: string }) {
+  const on = useStore((s) => !!s.transposed[k]);
+  return (
+    <button className={`btn icon${on ? " on" : ""}`} aria-pressed={on} aria-label="Transpose" data-tip="Transpose: rows as columns" onClick={() => useStore.getState().set({ transposed: { ...useStore.getState().transposed, [k]: !on } })}>
+      <Swap size={13} />
+    </button>
+  );
 }
 
 /** Bar widths for placeholder cells: varied like real values, and the same on every render. */
@@ -314,30 +328,39 @@ const goSoon = (e: React.MouseEvent, go: () => void) => {
   if (e.detail === 1) pendingGo = window.setTimeout(go, 280);
 };
 
+/** What one cell shows: its value as its column's kind reads, and the button that follows a key or opens a JSON document. */
+function CellBody({ c, row, t, salient, db, conn }: { c: Column; row: Row; t: Table; salient: Record<string, (string | number)[][]>; db: Database; conn: string }) {
+  const v = row[c.name];
+  return (
+    <>
+      {c.fk && v != null ? <RefCell conn={conn} db={db} col={c} v={v} /> : c.kind === "json" ? <JsonCell col={c} v={v} paths={salient[c.name]} /> : <Cell col={c} v={v} />}
+      {c.fk && v != null && t.id !== "result" && (
+        <button className="gc-go" aria-label={`Open ${c.fk.table} record ${String(v)}`} data-tip={`Open ${c.fk.table}`} onClick={(e) => goSoon(e, () => followFk(db, c, v))}>
+          <ArrowUpRight size={11} weight="bold" />
+        </button>
+      )}
+      {c.kind === "json" && v != null && (
+        <button className="gc-go" aria-label={`Open ${c.name} in JSON view`} data-tip="Open JSON  ⌘J" onClick={(e) => goSoon(e, () => openJson(t, row, c.name))}>
+          <BracketsCurly size={11} weight="bold" />
+        </button>
+      )}
+    </>
+  );
+}
+
 const GridRow = memo(function GridRow({ row, i, cols, t, on, sel, mark, cur, curTip, c0, c1, edge, onDown, onDbl, onCtx, salient, db, conn }: RowProps) {
   const id = String(row[KEY]);
   return (
     <div role="row" aria-rowindex={i + 2} aria-selected={sel} className={`gr${on ? " on" : ""}${sel ? " sel" : ""}${mark >= 0 ? " marked" : ""}`} data-pk={id} onMouseDown={(e) => onDown(e, id)} onDoubleClick={(e) => onDbl(e, id)} onContextMenu={(e) => onCtx(e, id)}>
       <div className="gc gutter">{mark >= 0 ? <span className="mark">{"AB"[mark]}</span> : i + 1}</div>
       {cols.map((c, k) => {
-        const v = row[c.name];
         // A foreign key shows a name, and names read from the left.
         const right = (c.kind === "num" || c.kind === "int" || c.kind === "money") && !c.fk;
         // A range of cells is tinted, and its edge cells outline it as one rectangle.
         const rng = k >= c0 && k <= c1 ? ` rng${edge & 1 ? " rng-t" : ""}${edge & 2 ? " rng-b" : ""}${k === c0 ? " rng-l" : ""}${k === c1 ? " rng-r" : ""}` : "";
         return (
           <div key={c.name} role="gridcell" data-col={c.name} data-tip={cur === c.name && curTip ? curTip : undefined} className={`gc ${k === 0 && c.pk ? "sticky" : ""} ${right ? "right" : ""} k-${c.kind}${cur === c.name ? " cur" : ""}${rng}`}>
-            {c.fk && v != null ? <RefCell conn={conn} db={db} col={c} v={v} /> : c.kind === "json" ? <JsonCell col={c} v={v} paths={salient[c.name]} /> : <Cell col={c} v={v} />}
-            {c.fk && v != null && t.id !== "result" && (
-              <button className="gc-go" aria-label={`Open ${c.fk.table} record ${String(v)}`} data-tip={`Open ${c.fk.table}`} onClick={(e) => goSoon(e, () => followFk(db, c, v))}>
-                <ArrowUpRight size={11} weight="bold" />
-              </button>
-            )}
-            {c.kind === "json" && v != null && (
-              <button className="gc-go" aria-label={`Open ${c.name} in JSON view`} data-tip="Open JSON  ⌘J" onClick={(e) => goSoon(e, () => openJson(t, row, c.name))}>
-                <BracketsCurly size={11} weight="bold" />
-              </button>
-            )}
+            <CellBody c={c} row={row} t={t} salient={salient} db={db} conn={conn} />
           </div>
         );
       })}
@@ -426,7 +449,9 @@ function GridKeys({ t, row, column, range, canOpen }: { t: Table; row?: Row; col
   );
 }
 
-export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFilter, onCellFilter, onValues, filteredCols, onExplore, exploring, serverSort, onEndReached, footer, empty, loading, refreshing, scrollKey, keepState }: GridProps) {
+export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFilter, onCellFilter, onValues, filteredCols, onExplore, exploring, serverSort, onEndReached, footer, empty, loading, refreshing, scrollKey, keepState, transposeKey }: GridProps) {
+  // Transposed: a row per column and a column per row, from the same rows, selection and cursor (nothing is asked again).
+  const flip = useStore((s) => !!s.transposed[transposeKey ?? gridKey]);
   const hidden = useStore((s) => s.hidden[gridKey]);
   const widths = useStore((s) => s.widths);
   const sort = useStore((s) => s.sort[gridKey]);
@@ -457,6 +482,8 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
   }, []);
   // keep the primary key first so it can pin while scrolling sideways
   const cols = useMemo(() => dataColumns(t, hidden).sort((a, b) => Number(!!b.pk) - Number(!!a.pk)), [t, hidden]);
+  // Transposed: the column names (with their types) pinned on the left, wide enough for the longest within reason.
+  const label = useMemo(() => Math.min(320, Math.max(160, ...cols.map((c) => Math.round(c.name.length * 7.7 + c.type.length * 6.6 + 64)))), [cols]);
   const w = (c: Column) => widths[`${gridKey}.${c.name}`] ?? widthOf(c, t);
   // The row-number column, wide enough for the largest number (10,000 rows and up need more than four digits).
   const gutter = Math.max(44, String(rows.length).length * 7 + 16);
@@ -522,18 +549,28 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
     return h == null ? null : { top: at?.top ?? 0, h };
   });
   const [start, end] = view ? rowWindow(view.top, view.h, sorted.length) : [0, 0];
+  // Transposed, rows are windowed across (a column each, FLIP_W wide) and columns down: a big result keeps a few dozen cells in the DOM.
+  const [across, setAcross] = useState<{ left: number; w: number } | null>(null);
+  const [x0, x1] = across ? rowWindow(across.left, across.w, sorted.length, FLIP_W) : [0, 0];
+  const [y0, y1] = view ? rowWindow(view.top, view.h, cols.length) : [0, 0];
+  const flipRef = useRef(flip);
+  flipRef.current = flip;
   // The view last asked for: a scroll or resize that keeps the same rows schedules nothing (not even a render that bails out).
   const asked = useRef(view);
+  const askedX = useRef(across);
   const measure = useCallback(() => {
     const el = scroller.current;
     if (!el) return;
     heights.delete(gridKey);
     heights.set(gridKey, el.clientHeight);
     if (heights.size > 500) heights.delete(heights.keys().next().value!);
+    const a = askedX.current;
+    if (flipRef.current && !(a && rowWindow(a.left, a.w, Infinity, FLIP_W)[0] === rowWindow(el.scrollLeft, el.clientWidth, Infinity, FLIP_W)[0] && a.w === el.clientWidth)) setAcross((askedX.current = { left: el.scrollLeft, w: el.clientWidth }));
     const v = asked.current;
     if (v && rowWindow(v.top, v.h, Infinity)[0] === rowWindow(el.scrollTop, el.clientHeight, Infinity)[0] && v.h === el.clientHeight) return;
     setView((asked.current = { top: el.scrollTop, h: el.clientHeight }));
   }, [gridKey]);
+  useLayoutEffect(measure, [flip]);
   // Back on a tab: the grid opens where it was left (rows come from the parked pages), not at the top. Before the measuring
   // effect below, so it measures the restored place once.
   const restored = useRef(false);
@@ -554,8 +591,8 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
   }, [measure]);
 
   // Handlers are stable and read the latest state from here, so memoised rows and headers do not re-render on every selection change.
-  const live = useRef({ sorted, index, sel, selected, cols, t, gridKey, cursor, conn, copyFormat, onSelect, onOpen, onEndReached, onFilter, onCellFilter, onValues, onExplore });
-  live.current = { sorted, index, sel, selected, cols, t, gridKey, cursor, conn, copyFormat, onSelect, onOpen, onEndReached, onFilter, onCellFilter, onValues, onExplore };
+  const live = useRef({ sorted, index, sel, selected, cols, t, gridKey, cursor, conn, copyFormat, flip, onSelect, onOpen, onEndReached, onFilter, onCellFilter, onValues, onExplore });
+  live.current = { sorted, index, sel, selected, cols, t, gridKey, cursor, conn, copyFormat, flip, onSelect, onOpen, onEndReached, onFilter, onCellFilter, onValues, onExplore };
   const filterCol = useCallback((col: string, value: string) => live.current.onFilter?.(col, value), []);
   const exploreCol = useCallback((col: string) => live.current.onExplore?.(col), []);
   const valuesCol = useCallback((col: string, at: Element) => live.current.onValues?.(col, at), []);
@@ -582,11 +619,12 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
   );
   /** What ⌘C copies from the cells given (default: the cell cursor's), or null while no cell is chosen (rows are copied then). `text` is null for a lone NULL: it has none. */
   const cellCopy = useCallback((at?: CellRange) => {
-    const { sorted, cols, selected, cursor } = live.current;
+    const { sorted, cols, selected, cursor, flip } = live.current;
     const r = at ?? rangeOf(sorted, cols, selected, cursor);
     if (!r) return null;
-    const text = rangeText(sorted, cols, r);
-    return { text, done: text === null ? "NULL has no value to copy" : isSingle(r) ? `Copied ${cols[r.c0].name}` : `Copied ${grouped(r.r1 - r.r0 + 1)}×${r.c1 - r.c0 + 1} cells as TSV` };
+    const text = rangeText(sorted, cols, r, flip);
+    const [down, wide] = flip ? [r.c1 - r.c0 + 1, r.r1 - r.r0 + 1] : [r.r1 - r.r0 + 1, r.c1 - r.c0 + 1];
+    return { text, done: text === null ? "NULL has no value to copy" : isSingle(r) ? `Copied ${cols[r.c0].name}` : `Copied ${grouped(down)}×${grouped(wide)} cells as TSV` };
   }, []);
   const copyCells = useCallback(
     (at?: CellRange) => {
@@ -602,7 +640,8 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
     const { sorted, cols, t, conn } = live.current;
     const row = sorted.find((r) => String(r[KEY]) === id);
     const column = cols.find((c) => c.name === name);
-    if (row && column) openCellEditor({ conn, table: t, row, column, anchor: scroller.current?.querySelector(`.gr[data-pk="${CSS.escape(id)}"] .gc[data-col="${CSS.escape(column.name)}"]`) });
+    const [k, c] = [CSS.escape(id), CSS.escape(column?.name ?? "")];
+    if (row && column) openCellEditor({ conn, table: t, row, column, anchor: scroller.current?.querySelector(`.gr[data-pk="${k}"] .gc[data-col="${c}"], .gc[data-pk="${k}"][data-col="${c}"]`) });
   }, []);
 
   // A double click edits the cell both clicks were on. Neither click may move the grid under the pointer (that would
@@ -746,7 +785,9 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
         if (sel.keys.length) setSelection(gridKey, t, [], null);
         return;
       }
-      const step = stepOf(e, !!cursor);
+      const plain = stepOf(e, !!cursor);
+      // Transposed, rows run across: ←/→ move between rows and ↑/↓ between columns.
+      const step = plain && live.current.flip ? ([plain[1], plain[0]] as const) : plain;
       if (step) {
         e.preventDefault();
         const [dr, dc] = step;
@@ -829,22 +870,33 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
     const el = scroller.current;
     const at = selected == null ? undefined : index.get(selected);
     if (performance.now() - pointerAt.current < 600 || !el || at == null) return;
+    if (flip) {
+      if (at * FLIP_W < el.scrollLeft) el.scrollLeft = at * FLIP_W;
+      else if (label + (at + 1) * FLIP_W > el.scrollLeft + el.clientWidth) el.scrollLeft = label + (at + 1) * FLIP_W - el.clientWidth;
+      return;
+    }
     const head = (el.querySelector(".ghr") as HTMLElement | null)?.offsetHeight ?? 0;
     if (at * ROW_H < el.scrollTop) el.scrollTop = at * ROW_H;
     else if (head + (at + 1) * ROW_H > el.scrollTop + el.clientHeight) el.scrollTop = head + (at + 1) * ROW_H - el.clientHeight;
-  }, [selected]);
+  }, [selected, flip]);
 
   // The cursor cell stays in view, clear of the pinned gutter and key column (the key column itself is pinned, so always in view).
   useEffect(() => {
     const box = scroller.current;
     const k = cursor ? cols.findIndex((c) => c.name === cursor.col) : -1;
-    if (!box || k < 0 || selected == null || (k === 0 && cols[0].pk) || performance.now() - pointerAt.current < 600) return;
+    if (flip && box && k >= 0 && selected != null && performance.now() - pointerAt.current >= 600) {
+      const head = (box.querySelector(".ghr") as HTMLElement | null)?.offsetHeight ?? 0;
+      if (k * ROW_H < box.scrollTop) box.scrollTop = k * ROW_H;
+      else if (head + (k + 1) * ROW_H > box.scrollTop + box.clientHeight) box.scrollTop = head + (k + 1) * ROW_H - box.clientHeight;
+      return;
+    }
+    if (flip || !box || k < 0 || selected == null || (k === 0 && cols[0].pk) || performance.now() - pointerAt.current < 600) return;
     const left = gutter + cols.slice(0, k).reduce((n, c) => n + w(c), 0);
     const right = left + w(cols[k]);
     const pinned = gutter + (cols[0]?.pk ? w(cols[0]) : 0);
     if (left < box.scrollLeft + pinned) box.scrollLeft = left - pinned;
     else if (right > box.scrollLeft + box.clientWidth) box.scrollLeft = right - box.clientWidth;
-  }, [cursor?.col, selected]);
+  }, [cursor?.col, selected, flip]);
 
   // Another sort or filter starts at the top, as a new answer would; the rows asked for again stay until it comes.
   const lastScrollKey = useRef(scrollKey);
@@ -860,8 +912,93 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
     // Only a change is set: the same value set again can still cost a (bailed-out) render on every scroll event.
     if (el.scrollLeft > 4 !== scrolledX) setScrolledX(!scrolledX);
     rememberScroll(`${conn.id}|${pageId}`, gridKey, el.scrollTop, el.scrollLeft);
-    if (onEndReached && el.scrollTop + el.clientHeight > el.scrollHeight - 800) onEndReached();
+    if (onEndReached && (flip ? el.scrollLeft + el.clientWidth > el.scrollWidth - 800 : el.scrollTop + el.clientHeight > el.scrollHeight - 800)) onEndReached();
   };
+
+  const selectionBar = (
+    <div className="grid-sel" role="status">
+      <span>
+        <b>{grouped(nPicked)}</b> selected
+      </span>
+      <button className="btn" onClick={() => copyRows(copyFormat)} data-tip={`Copy as ${FORMAT_LABEL[copyFormat]}  ⌘C`}>
+        <Copy size={12} /> Copy
+      </button>
+      {hasExporter(gridKey) && (
+        <button className="btn" onClick={() => openExporter(gridKey)} data-tip="Save the selected rows to a file">
+          <DownloadSimple size={12} /> Export…
+        </button>
+      )}
+      <button className="btn icon" onClick={() => setSelection(gridKey, t, [], null)} data-tip="Clear selection  Esc" aria-label="Clear selection">
+        <X size={11} weight="bold" />
+      </button>
+    </div>
+  );
+
+  if (flip) {
+    const n = sorted.length;
+    const shown = sorted.slice(x0, x1);
+    const tracks = `${label}px ${x0 * FLIP_W}px ${shown.length ? `repeat(${shown.length}, ${FLIP_W}px) ` : ""}${(n - x1) * FLIP_W}px minmax(24px, 1fr)`;
+    const rg = range && !isSingle(range) ? range : null;
+    return (
+      <div className={`grid ink flip ${scrolledX ? "scrolled-x" : ""}${refreshing ? " refreshing" : ""}`} ref={scroller} tabIndex={0} role="grid" aria-label={t.id === "result" ? "Query result, transposed" : `Rows of ${t.name}, transposed`} aria-rowcount={cols.length + 1} aria-colcount={n + 1} aria-multiselectable="true" aria-busy={loading || refreshing || undefined} style={{ ["--cols" as string]: tracks, ["--row-w" as string]: `${label + n * FLIP_W + 24}px` }} onScroll={onScroll}>
+        <div className="ghr" role="row" aria-rowindex={1}>
+          <div className="gh gutter" />
+          <div />
+          {shown.map((r, j) => {
+            const i = x0 + j;
+            const id = String(r[KEY]);
+            const mark = t.id === "result" ? -1 : marks.indexOf(id);
+            return (
+              <div key={id} role="columnheader" aria-colindex={i + 2} aria-selected={picked.has(id)} className={`gh rec${id === selected ? " on" : ""}${picked.has(id) ? " sel" : ""}`} onMouseDown={(e) => onDown(e, id)} onDoubleClick={(e) => onDbl(e, id)} onContextMenu={(e) => onCtx(e, id)}>
+                {mark >= 0 ? <span className="mark">{"AB"[mark]}</span> : i + 1}
+              </div>
+            );
+          })}
+          <div />
+          <div className="gh filler" />
+        </div>
+        {y0 > 0 && <div className="gr-gap" style={{ height: y0 * ROW_H }} />}
+        {cols.slice(y0, y1).map((c, j) => {
+          const k = y0 + j;
+          const right = (c.kind === "num" || c.kind === "int" || c.kind === "money") && !c.fk;
+          return (
+            <div key={c.name} role="row" aria-rowindex={k + 2} className="gr">
+              <div role="rowheader" className="gc gutter flabel" data-tip={c.comment}>
+                <KindIcon kind={c.kind} size={11} />
+                <span className="f-name">{c.name}</span>
+                {c.pk && <Key size={10} weight="bold" color="var(--accent-mark)" />}
+                <span className="f-type">
+                  {c.type}
+                  {c.nullable ? "?" : ""}
+                </span>
+              </div>
+              <div />
+              {shown.map((r, jj) => {
+                const i = x0 + jj;
+                const id = String(r[KEY]);
+                const on = id === selected;
+                const cur = on && cursor?.col === c.name;
+                const inRange = rg && i >= rg.r0 && i <= rg.r1 && k >= rg.c0 && k <= rg.c1;
+                const rng = inRange ? ` rng${k === rg.c0 ? " rng-t" : ""}${k === rg.c1 ? " rng-b" : ""}${i === rg.r0 ? " rng-l" : ""}${i === rg.r1 ? " rng-r" : ""}` : "";
+                return (
+                  <div key={id} role="gridcell" data-col={c.name} data-pk={id} data-tip={cur && t.id !== "result" ? (cellEditBlocker(t, r, c) ?? undefined) : undefined} className={`gc ${right ? "right" : ""} k-${c.kind}${on ? " on" : ""}${picked.has(id) ? " sel" : ""}${cur ? " cur" : ""}${rng}`} onMouseDown={(e) => onDown(e, id)} onDoubleClick={(e) => onDbl(e, id)} onContextMenu={(e) => onCtx(e, id)}>
+                    <CellBody c={c} row={r} t={t} salient={salient} db={db} conn={conn.id} />
+                  </div>
+                );
+              })}
+              <div />
+              <div className="gc filler" />
+            </div>
+          );
+        })}
+        {y1 < cols.length && <div className="gr-gap" style={{ height: (cols.length - y1) * ROW_H }} />}
+        {!n && !loading && <div className="grid-empty">{empty ?? "No rows."}</div>}
+        {footer}
+        {owns && (selected != null || cursor) && <GridKeys t={t} row={selected == null ? undefined : sorted[index.get(selected) ?? -1]} column={cursor ? cols.find((c) => c.name === cursor.col) : undefined} range={!!range && !isSingle(range)} canOpen={!!onOpen} />}
+        {nPicked > 1 && selectionBar}
+      </div>
+    );
+  }
 
   return (
     <div className={`grid ink ${scrolledX ? "scrolled-x" : ""}${refreshing ? " refreshing" : ""}`} ref={scroller} tabIndex={0} role="grid" aria-label={t.id === "result" ? "Query result" : `Rows of ${t.name}`} aria-rowcount={sorted.length + 1} aria-multiselectable="true" aria-busy={loading || refreshing || undefined} style={{ ["--cols" as string]: template, ["--row-w" as string]: `${rowWidth}px`, ["--gutter-w" as string]: `${gutter}px` }} onScroll={onScroll}>
@@ -911,24 +1048,7 @@ export function Grid({ table: t, rows, gridKey, selected, onSelect, onOpen, onFi
         <GridKeys t={t} row={selected == null ? undefined : sorted[index.get(selected) ?? -1]} column={cursor ? cols.find((c) => c.name === cursor.col) : undefined} range={!!range && !isSingle(range)} canOpen={!!onOpen} />
       )}
       {/* One focused row is just the cursor; the bar appears for a real multi-row selection. */}
-      {nPicked > 1 && (
-        <div className="grid-sel" role="status">
-          <span>
-            <b>{grouped(nPicked)}</b> selected
-          </span>
-          <button className="btn" onClick={() => copyRows(copyFormat)} data-tip={`Copy as ${FORMAT_LABEL[copyFormat]}  ⌘C`}>
-            <Copy size={12} /> Copy
-          </button>
-          {hasExporter(gridKey) && (
-            <button className="btn" onClick={() => openExporter(gridKey)} data-tip="Save the selected rows to a file">
-              <DownloadSimple size={12} /> Export…
-            </button>
-          )}
-          <button className="btn icon" onClick={() => setSelection(gridKey, t, [], null)} data-tip="Clear selection  Esc" aria-label="Clear selection">
-            <X size={11} weight="bold" />
-          </button>
-        </div>
-      )}
+      {nPicked > 1 && selectionBar}
     </div>
   );
 }

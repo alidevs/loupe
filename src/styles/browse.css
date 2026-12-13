@@ -542,6 +542,56 @@
   color: var(--fg-3);
   text-align: center;
 }
+/* Transposed (Grid.tsx): a row per column, named on the left with its type, and a column per row, numbered on top. */
+.grid.flip .gh.rec {
+  padding: 7px 12px 6px;
+  text-align: right;
+  font: var(--fs-2)/17px var(--mono);
+  color: var(--fg-4);
+}
+.grid.flip .gh.rec.sel {
+  color: var(--accent-text);
+  box-shadow: inset 0 -2px 0 var(--accent-line);
+}
+.grid.flip .gh.rec.on {
+  color: var(--accent-text);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.grid.flip .gc.flabel {
+  justify-content: flex-start;
+  font: inherit;
+  color: var(--fg);
+}
+.grid.flip .gc.flabel > svg {
+  flex: none;
+}
+.f-name {
+  font-weight: 600;
+  font-size: var(--fs-5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.f-type {
+  margin-left: auto;
+  font: var(--fs-2) var(--mono);
+  color: var(--fg-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scrolled-x .gc.flabel {
+  box-shadow: var(--shadow-pin);
+}
+.grid.flip .gc.on,
+.grid.flip .gc.sel {
+  background-color: var(--sel-bg);
+}
+.grid.flip .gr:hover .gc.on,
+.grid.flip .gr:hover .gc.sel {
+  background-color: var(--sel-hover);
+}
+.sql-res:not(.focus) .grid.flip .gc.sel {
+  background-color: var(--bg-3);
+}
 /* Loading (Grid.tsx SkeletonRows, BrowseView.tsx PendingTable): placeholders stand in the rows' and headers' own places. */
 .gr-skel {
   pointer-events: none;

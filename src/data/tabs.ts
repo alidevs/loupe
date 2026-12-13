@@ -50,7 +50,7 @@ function settle(id: string, st: SessionState) {
       // database: their filters, sorts and widths are keyed by table names of the old one.
       const fresh = freshWork(id, { ws: cur.ws === "history" || cur.ws === "drift" || cur.ws === "sql" || cur.ws === "dashboard" ? "browse" : cur.ws, db: database, table: first });
       const kept = w.pages.flatMap((p) => {
-        const pw = p.work ?? { history: w.history, cursor: w.cursor, marks: w.marks, filters: w.filters, where: w.where, sort: w.sort, selection: w.selection };
+        const pw = p.work ?? { history: w.history, cursor: w.cursor, marks: w.marks, filters: w.filters, where: w.where, sort: w.sort, selection: w.selection, transposed: w.transposed };
         const l = pw.history[pw.cursor];
         if (l.ws !== "sql" && l.ws !== "dashboard") return [];
         // A page that never learned its database belonged to the old one.

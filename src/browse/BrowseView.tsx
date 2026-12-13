@@ -5,7 +5,7 @@ import type { Table } from "../data/model";
 import { shortId, tableById } from "../data/model";
 import { useDb, useLoc, useStore } from "../store";
 import { bytes, count, grouped, plural, took } from "../lib/format";
-import { Grid, SkeletonRows, dataColumns, skeletonCount } from "./Grid";
+import { Grid, SkeletonRows, TransposeButton, dataColumns, skeletonCount } from "./Grid";
 import { ExportMenu } from "./ExportMenu";
 import { CellEditorHost, useEditVersion } from "./edit";
 import { Inspector, InspectorPane } from "./Inspector";
@@ -355,6 +355,7 @@ function TableBrowser({ t }: { t: Table }) {
               <button className={`btn icon reload${page.refreshing ? " busy" : ""}`} onClick={page.reload} disabled={offline} data-tip={page.refreshing ? "Reloading the rows…" : "Reload rows"} aria-label="Reload rows">
                 <ArrowClockwise size={13} />
               </button>
+              <TransposeButton k={gridKey} />
               <ColumnsMenu t={t} gridKey={gridKey} />
               <ExportMenu gridKey={gridKey} table={t} rows={rows} serverSort source={exportSource} name={t.name} estimate={t.estimate} />
             </div>

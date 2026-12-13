@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { ArrowClockwise, ArrowSquareOut, CaretDown, Gauge, ListBullets, Play, Stop, TextAlignLeft, TreeStructure } from "@phosphor-icons/react";
 import { ExportMenu } from "../browse/ExportMenu";
 import { ResultExplorer } from "../browse/Explorer";
-import { Grid } from "../browse/Grid";
+import { Grid, TransposeButton } from "../browse/Grid";
 import { choiceLabel, choiceTest, type Choice } from "../browse/profile";
 import { nextTask } from "../browse/background";
 import { api, isDbError, requestId } from "../data/api";
@@ -1392,6 +1392,9 @@ export function SqlView() {
   // A single run in flight over the previous result. In a batch, finished results stay fully usable while others run.
   const rbusy = busy && !step;
   const gridKey = step && res?.kind === "batch" ? `sql:${tab.id}:${res.batch.id}:${step.n}` : `sql:${tab.id}`;
+  // Transposed or not is the page's choice, whatever runs in it next (every result of a batch too).
+  const flipKey = `sql:${tab.id}`;
+  const flipped = useStore((s) => !!s.transposed[flipKey]);
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const xp = ok ? explorations.get(ok) : undefined;
   const setXp = (x: Xp | null) => {
@@ -1640,7 +1643,7 @@ export function SqlView() {
                   <span className="sql-focus-hint">
                     {pane === "results" ? (
                       <>
-                        <kbd>↑↓</kbd> rows {ok.keyed && <><kbd>↵</kbd> inspect </>}
+                        <kbd>{flipped ? "←→" : "↑↓"}</kbd> rows {ok.keyed && <><kbd>↵</kbd> inspect </>}
                         <kbd>Esc</kbd> editor
                       </>
                     ) : (
@@ -1650,6 +1653,7 @@ export function SqlView() {
                     )}
                   </span>
                 )}
+                {!rbusy && ok.rows.length > 0 && <TransposeButton k={flipKey} />}
                 {!rbusy && ok.table.columns.length > 0 && <ExportMenu gridKey={gridKey} table={ok.table} rows={shown} source={ok.tx || ok.script ? null : { kind: "sql", sql: ok.sql, database: ok.database }} name={`${tab.name || "query"}${step ? ` statement ${step.n}` : ""}`} />}
                 {!rbusy && ok.from && (
                   <button className="btn outline" onClick={() => useStore.getState().openPage({ ws: "browse", table: ok.from!.id, pk: null })}>
@@ -1669,6 +1673,7 @@ export function SqlView() {
                       rows={shown}
                       gridKey={gridKey}
                       keepState={!!step}
+                      transposeKey={flipKey}
                       onOpen={ok.keyed ? openRecord : undefined}
                       onExplore={(c) => setXp({ column: c, steps: xp?.steps ?? [] })}
                       exploring={xp?.column ?? null}

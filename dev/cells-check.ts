@@ -48,6 +48,18 @@ assert.equal(rangeText(rows, cols, { r0: 2, r1: 3, c0: 1, c1: 3 }), '""\t"two\nl
 assert.equal(rangeText(rows, cols, { r0: 0, r1: 1, c0: 2, c1: 2 }), '\n"tab\there"');
 assert.equal(rangeText(rows, cols, { r0: 0, r1: 1, c0: 3, c1: 3 }), '"{""a"":[1,2]}"\n');
 
+// Transposed: a line per column and a field per row, as the grid shows them, with the same quoting; one cell is unchanged.
+assert.equal(rangeText(rows, cols, { r0: 0, r1: 1, c0: 0, c1: 2 }, true), '1\t2\nAda\t"Say ""hi"""\n\t"tab\there"');
+assert.equal(rangeText(rows, cols, { r0: 2, r1: 3, c0: 3, c1: 3 }, true), '"{""n"":1.5}"\t[]');
+assert.equal(rangeText(rows, cols, { r0: 0, r1: 0, c0: 2, c1: 3 }, true), '\n"{""a"":[1,2]}"');
+assert.equal(rangeText(rows, cols, { r0: 0, r1: 0, c0: 2, c1: 2 }, true), null);
+
+// Transposed rows are windowed across at their own pitch.
+for (const left of [0, 777, 200 * 25_000, 200 * 49_990]) {
+  const [s, e] = rowWindow(left, 1000, 50_000, 200);
+  assert.ok(s <= Math.floor(left / 200) && e >= Math.min(50_000, Math.ceil((left + 1000) / 200)) && e - s <= 5 + 24, `left=${left}: [${s}, ${e})`);
+}
+
 // Rendering only rows near the viewport: every scroll position renders every row that can be on screen (the header,
 // which pushes rows down, included), never more than a screen and a few rows more, and never past the end.
 for (const n of [0, 1, 7, 100, 50_000]) {
