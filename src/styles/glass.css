@@ -98,6 +98,8 @@ html[data-glass] body {
   --bg-2: color-mix(in srgb, var(--bg-2-s) var(--a-fill), transparent);
   --bg-3: color-mix(in srgb, var(--bg-3-s) var(--a-fill), transparent);
   --bg-4: color-mix(in srgb, var(--bg-4-s) var(--a-fill), transparent);
+  --bg-2-cover: color-mix(in srgb, var(--bg-2-s) var(--a-fill), var(--cover));
+  --bg-3-cover: color-mix(in srgb, var(--bg-3-s) var(--a-fill), var(--cover));
   --seg-bg: color-mix(in srgb, var(--seg-bg-s) var(--a-fill), transparent);
   --seg-on: var(--seg-on-s);
   --elev: color-mix(in srgb, var(--elev-s) var(--a-elev), transparent);
@@ -111,6 +113,8 @@ html[data-glass][data-theme="dark"] body {
   --bg-2: color-mix(in srgb, var(--fg) var(--i-2), transparent);
   --bg-3: color-mix(in srgb, var(--fg) var(--i-3), transparent);
   --bg-4: color-mix(in srgb, var(--fg) var(--i-4), transparent);
+  --bg-2-cover: color-mix(in srgb, var(--fg) var(--i-2), var(--cover));
+  --bg-3-cover: color-mix(in srgb, var(--fg) var(--i-3), var(--cover));
   --sel-bg: color-mix(in srgb, var(--accent-s) 10%, color-mix(in srgb, var(--fg) 5%, var(--surface)));
   --sel-hover: color-mix(in srgb, var(--accent-s) 13%, color-mix(in srgb, var(--fg) 8%, var(--surface)));
   --elev: color-mix(in srgb, color-mix(in srgb, var(--elev-s) 70%, var(--bg-4-s)) var(--a-elev), transparent);
@@ -164,6 +168,12 @@ html[data-glass] :is(.sql-bar, .hv-bar, .et-cov, .inspector, .xp) {
    and selection, which paint over them with their own rules. */
 html[data-glass] :is(.gc.gutter, .gc.sticky, .ai-day, .dh-head, .hv-day, .stepper, .jtable .ix, .pv-head) {
   --bg: var(--cover);
+}
+/* The grid's pinned cells (gutter, pinned key, a transposed grid's field names) keep covering what scrolls under them
+   while their row is hovered or selected without focus: those tints are drawn over the cover, not see-through. */
+html[data-glass] :is(.gc.gutter, .gc.sticky) {
+  --bg-2: var(--bg-2-cover);
+  --bg-3: var(--bg-3-cover);
 }
 html[data-glass] :is(.ghr, .dtb th, .jtable th, .jx-tbl th) {
   --bg-1: var(--cover-1);
