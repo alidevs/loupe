@@ -71,13 +71,32 @@ assert.equal(useHandoffs.getState().list.length, 2);
 assert.deepEqual(before(), working);
 
 // A connection's tab changes only when the user opens a script: then it becomes a query page there.
+// The page opens in a task of its own (never nested in the render of the page before it).
+const tick = () => new Promise((r) => setTimeout(r, 0));
 const waiting = useHandoffs.getState().list.find((h) => h.conn === "b")!;
 openHandoff(waiting);
+await tick();
 const s = useStore.getState();
 assert.equal(s.active, "b", "Open brings the script's tab to the front");
 assert.equal(s.sqlText, "update t set x = 1;", "and hands the script to a new query page");
-assert.notEqual(useHandoffs.getState().list.find((h) => h.conn === "b")!.page, null);
+const pageB = useHandoffs.getState().list.find((h) => h.conn === "b")!.page;
+assert.notEqual(pageB, null);
 assert.equal(useHandoffs.getState().list.find((h) => h.conn === "a")!.page, null, "the other one still waits");
+
+// Opened while the previous script has not been taken by its page yet: it waits for that, then gets a page of its own.
+const second = send("4", "b", "delete from t where id = 2;");
+assert.equal(second.ok, true);
+openHandoff(useHandoffs.getState().list.find((h) => h.sql === "delete from t where id = 2;")!);
+await tick();
+assert.equal(useStore.getState().sqlText, "update t set x = 1;", "one at a time: the first script is still being handed over");
+useStore.getState().set({ sqlText: "", sqlName: "", sqlFrom: null }); // its page took it (SqlView)
+await tick();
+const h4 = useHandoffs.getState().list.find((h) => h.sql === "delete from t where id = 2;")!;
+assert.equal(useStore.getState().sqlText, "delete from t where id = 2;");
+assert.ok(h4.page && h4.page !== pageB, "a page of its own");
+// Several in the same millisecond stay distinct.
+const ats = useHandoffs.getState().list.map((h) => h.at);
+assert.equal(new Set(ats).size, ats.length, "every handoff has its own arrival time");
 
 console.log("handoff-check: ok");
 // The store's timers would keep the process alive.

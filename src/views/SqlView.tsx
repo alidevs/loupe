@@ -658,6 +658,8 @@ export function SqlView() {
   const { conn, db, session } = useDb();
   const loc = useLoc();
   const go = useStore((s) => s.go);
+  /** The page in front: another page without a query yet takes one too, even when the previous one had none either. */
+  const pageId = useStore((s) => s.page);
   // The database whose queries this page belongs to. It is the connection tab's, unless the tab switched database after
   // the page opened: the page then stays with its queries, which keep running where they ran (see data/tabs.ts settle).
   const home = loc.db || db.name;
@@ -812,8 +814,10 @@ export function SqlView() {
     if (handed.trim()) {
       const id = tabId();
       setWs((w) => ({ ...w, tabs: [...w.tabs, { id, name: s.sqlName || "From JSON", text: handed, base: handed, db: scoped, agent: s.sqlFrom ?? undefined }], active: id }));
-      s.set({ sqlText: "", sqlName: "", sqlFrom: null });
-      return go({ query: id }, "replace");
+      // This page takes the query before the text is released: releasing it can open the next page at once (an agent's
+      // script waiting to be opened, sql/handoff.ts pump), which must not be the page this one names.
+      go({ query: id }, "replace");
+      return void s.set({ sqlText: "", sqlName: "", sqlFrom: null });
     }
     const free = want ? [] : ws.tabs.filter((t) => !held.has(t.id)).sort((a, b) => Number(b.id === ws.active) - Number(a.id === ws.active));
     if (free.length) {
@@ -824,7 +828,7 @@ export function SqlView() {
     setWs((w) => ({ tabs: [...w.tabs, { id, name: `Query ${w.next}`, text: "", base: "", db: scoped }], active: id, next: w.next + 1 }));
     go({ query: id }, "replace");
     requestAnimationFrame(() => ed.current?.focus());
-  }, [found?.id, key]);
+  }, [found?.id, key, pageId]);
 
   // Closing a query page drops its query here too (the module listener updated the saved copy), and stops it if it runs.
   useEffect(() => {

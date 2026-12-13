@@ -1190,6 +1190,13 @@ button.tab-db:hover {
 .banner .btn {
   flex: none;
 }
+/* Scripts from agents waiting to be opened (HandoffBar): three in view at most, the rest a scroll away. */
+.handoffs {
+  flex: none;
+  max-height: 111px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 /* Browse with nothing loaded says the connection is lost in its own place, with Reconnect: the banner would repeat it. */
 .main-col:has(.browse-off.lost) > .banner.bad {
   display: none;

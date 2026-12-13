@@ -25,9 +25,10 @@ export interface Handoff {
   wanted?: boolean;
 }
 
-/** Scripts from agents one connection may hold that nobody has edited yet: more are refused, never opened. */
-export const MAX_WAITING = 5;
 const KEY = "loupe.handoffs.v1";
+
+/** When the last handoff arrived. Each one's `at` is distinct: it is also its identity (HandoffBar's key), and agents can send several in the same millisecond. */
+let lastAt = 0;
 
 function load(): Handoff[] {
   try {
@@ -78,19 +79,24 @@ const usable = (conn: string) => {
 };
 
 /** Open the handoff the user asked for in the tab in front, once it is connected and no other SQL is being handed over.
- *  One at a time: the query page takes `sqlText` when it renders, so the next waits until it has. */
+ *  One at a time: the query page takes `sqlText` when it renders, so the next waits until it has. In a task of its own:
+ *  a page takes its SQL while React renders, and opening the next page from there, page after page, would nest every
+ *  page's render inside the one before (React gives up after 50). */
+let pumping = 0;
 function pump() {
+  pumping ||= window.setTimeout(next, 0);
+}
+function next() {
+  pumping = 0;
   const s = useStore.getState();
   if (s.sqlText || !s.active || !usable(s.active)) return;
   const h = useHandoffs.getState().list.find((x) => x.conn === s.active && !x.page && x.wanted);
   if (!h) return;
-  const before = s.page;
   useStore.setState({ sqlText: h.sql, sqlName: h.title, sqlDb: h.db, sqlFrom: { client: h.client, at: h.at } });
   // The page names the tab's database: one without it would make a tab that has just connected start over (data/tabs.ts settle).
   useStore.getState().openPage({ ws: "sql", db: useLive.getState().sessions[s.active]?.session?.database ?? "" }, { reuse: false });
   const page = useStore.getState().page;
-  // Refused (the tab holds MAX_QUERY_PAGES already, and the store said so): it waits again for the user.
-  useHandoffs.setState((x) => ({ list: x.list.map((y) => (y === h ? { ...y, page: page === before ? null : page, wanted: false } : y)) }));
+  useHandoffs.setState((x) => ({ list: x.list.map((y) => (y === h ? { ...y, page, wanted: false } : y)) }));
 }
 
 /** The user chose to open a waiting handoff: its connection's tab comes to the front (added when it is not open; never
@@ -125,8 +131,7 @@ function open(r: Request) {
   // The same SQL again, still untouched: not added twice, and what the user is looking at stays in front.
   const same = mine.find((h) => h.db === db && h.sql === r.sql);
   if (same) return answer(same, "existing");
-  if (mine.length >= MAX_WAITING) throw new Error(`${cfg.name} already holds ${MAX_WAITING} scripts from agents that nobody has edited. Ask the user to discard or close one first.`);
-  const h: Handoff = { conn: cfg.id, db, sql: r.sql, title: r.title || `From ${r.client}`, client: r.client, at: Date.now(), page: null };
+  const h: Handoff = { conn: cfg.id, db, sql: r.sql, title: r.title || `From ${r.client}`, client: r.client, at: (lastAt = Math.max(Date.now(), lastAt + 1)), page: null };
   useHandoffs.setState((x) => ({ list: [...x.list, h] }));
   // Said, never shown: the tab, page and editor in front stay as they are; HandoffBar lists it until the user opens it.
   useStore.getState().notify(`${r.client} sent “${h.title}” for ${cfg.name}. It waits above the workspace until you open it.`);

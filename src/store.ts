@@ -149,9 +149,6 @@ export const INSPECTOR_WIDTH = 360;
 /** Window event when a page closes, with its Loc as detail: the query workspace forgets the page's query. */
 export const PAGE_CLOSED = "loupe:page-closed";
 
-/** Query pages one connection tab may hold: each keeps its text, results and run. */
-export const MAX_QUERY_PAGES = 30;
-
 /** Why closing a page would lose something. `kind` picks the buttons the page strip asks with; `text` is what it says. */
 export interface CloseWarning {
   kind: "transaction" | "script" | "unsaved";
@@ -366,10 +363,6 @@ export const useStore = create<State>((set, get) => ({
         return get().go(nav);
       }
       if (want.ws === "browse" && want.pk == null && !cur.table && cur.ws === "browse") return get().go(nav, "replace");
-    }
-    if (want.ws === "sql" && s.pages.filter((p) => pageLoc(s, p)?.ws === "sql").length >= MAX_QUERY_PAGES) {
-      set({ sqlText: "", sqlName: "", sqlDb: "", sqlFrom: null });
-      return get().notify(`A connection tab holds at most ${MAX_QUERY_PAGES} query pages. Close one to open another.`);
     }
     lastSeen.set(s.page, Date.now());
     const id = newPageId();

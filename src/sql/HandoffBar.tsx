@@ -8,8 +8,10 @@ import { discardHandoff, openHandoff, useHandoffs } from "./handoff";
 export function HandoffBar() {
   const waiting = useHandoffs(useShallow((x) => x.list.filter((h) => !h.page)));
   const configs = useLive((s) => s.configs);
+  if (!waiting.length) return null;
   return (
-    <>
+    // However many wait, they take at most a few lines above the workspace and scroll within them.
+    <div className="handoffs">
       {waiting.map((h) => {
         const c = configs.find((x) => x.id === h.conn);
         if (!c) return null;
@@ -28,6 +30,6 @@ export function HandoffBar() {
           </div>
         );
       })}
-    </>
+    </div>
   );
 }
