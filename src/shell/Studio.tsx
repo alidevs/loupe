@@ -842,11 +842,6 @@ export function Studio() {
   const close = () => useStudio.setState({ open: false, sel: null });
   const editing = useStudio((s) => s.editing);
   const d = useSyncExternalStore(onResize, lensFit);
-  // While the Studio is out, the texture is a layer of its own, so turning its strength only recomposites it.
-  useEffect(() => {
-    document.documentElement.classList.add("studio-editing");
-    return () => document.documentElement.classList.remove("studio-editing");
-  }, []);
   // Escape closes the Studio wherever focus is (WebKit leaves a clicked button unfocused), unless a field or popover
   // inside or outside it takes the key first.
   useEffect(() => {

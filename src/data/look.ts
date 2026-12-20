@@ -391,6 +391,58 @@ let onHtml: Record<string, string> = {};
 let changed = 0;
 let pending = 0;
 const written = new WeakMap<HTMLElement, Map<string, string>>();
+/*
+ * Textures on screen are bitmaps at the screen's scale. Over Liquid Glass the window's content is one layer over the
+ * backdrop filter, and WebKit redraws the part of it that changes (a scrolling grid, every frame); an SVG background is
+ * rendered again each time (its turbulence filter included), a bitmap only copied. The SVG shows until its bitmap is
+ * ready. The last few are kept, so turning the dial back and forth does not redraw them.
+ */
+const rasters = new Map<string, string>();
+const rastering = new Set<string>();
+const RASTERS_KEPT = 4;
+function raster(tex: string, ready: () => void): string {
+  const key = `${devicePixelRatio}|${tex}`;
+  const hit = rasters.get(key);
+  if (hit) return hit;
+  if (!rastering.has(key)) {
+    rastering.add(key);
+    void rasterize(tex, devicePixelRatio)
+      .then((r) => {
+        if (!r) return;
+        rasters.set(key, r);
+        ready();
+        // Older bitmaps go, never one on screen.
+        const shown = new Set([...document.querySelectorAll<HTMLElement>(".app > .st-tex")].map((l) => written.get(l)?.get("background")));
+        for (const [k, v] of rasters) {
+          if (rasters.size <= RASTERS_KEPT) break;
+          if (shown.has(v)) continue;
+          for (const m of v.matchAll(/url\("(blob:[^"]+)"\)/g)) URL.revokeObjectURL(m[1]);
+          rasters.delete(k);
+        }
+      })
+      // A texture that cannot be drawn to a canvas keeps its SVG, which shows the same.
+      .catch(() => {})
+      .finally(() => rastering.delete(key));
+  }
+  return tex;
+}
+async function rasterize(tex: string, scale: number) {
+  const out: string[] = [];
+  for (const [, src, w, h] of tex.matchAll(/url\("([^"]+)"\) 0 0 \/ (\d+)px (\d+)px/g)) {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const c = document.createElement("canvas");
+    c.width = Math.round(+w * scale);
+    c.height = Math.round(+h * scale);
+    c.getContext("2d")?.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise<Blob | null>((r) => c.toBlob(r));
+    if (!blob) return null;
+    out.push(`url("${URL.createObjectURL(blob)}") 0 0 / ${w}px ${h}px`);
+  }
+  return out.length ? out.join(", ") : null;
+}
+
 /** Sets an element's style property ("" removes it) only when it changed since this module last set it. */
 function put(el: HTMLElement, prop: string, value: string) {
   let seen = written.get(el);
@@ -401,13 +453,18 @@ function put(el: HTMLElement, prop: string, value: string) {
   else el.style.removeProperty(prop);
 }
 /**
- * The look on screen, or none. Only what changed is written. The wash goes on the window's .app element alone, in a
- * property its descendants do not inherit (styles/studio.css @property); the texture is a layer of its own
- * (App's .st-tex) at full strength, its opacity the strength. Dragging a point or turning the strength restyles one
- * element, never the whole window, and every texture is one image whatever the strength. Inherited tokens (the
- * content's tint, the accent) are on <html>: changing them restyles the whole window, so while a dial or point is
- * moving they follow once it rests (the first change of a gesture shows at once). Returns whether everything it
- * paints was there (at launch, and when a look first appears, the layers are not mounted yet).
+ * The look on screen, or none. Only what changed is written. The wash goes on <body> alone, in a property its
+ * descendants do not inherit (styles/studio.css @property); the texture is a layer of its own (App's .st-tex) at full
+ * strength, its opacity the strength. Dragging a point or turning the strength restyles one element, never the whole
+ * window, and every texture is one bitmap whatever the strength (raster). Inherited tokens (the content's tint, the
+ * accent) are on <html>: changing them restyles the whole window, so while a dial or point is moving they follow once
+ * it rests (the first change of a gesture shows at once). Returns whether everything it paints was there (at launch,
+ * and when a look first appears, the layers are not mounted yet).
+ *
+ * Over Liquid Glass the material's backdrop filter is on .app itself, over the wash on <body>: it filters the desktop
+ * and the wash, and everything the window holds paints above it in .app's one layer. A filter on a layer of its own
+ * under the window's content made WebKit split everything over it into further window-sized layers (several times the
+ * window's pixels in memory).
  */
 export function apply(look: Look | null) {
   const html = document.documentElement;
@@ -416,7 +473,6 @@ export function apply(look: Look | null) {
   let tex: string | null = null;
   const apps = document.querySelectorAll<HTMLElement>(".app");
   const layers = document.querySelectorAll<HTMLElement>(".app > .st-tex");
-  const mats = document.querySelectorAll<HTMLElement>(".app > .st-mat");
   let filter = "";
   if (look && apps.length) {
     const g = ground();
@@ -456,20 +512,22 @@ export function apply(look: Look | null) {
     else pending = window.setTimeout(write, 200);
     changed = now;
   }
-  for (const app of apps) put(app, "--st-bg", bg);
+  put(document.body, "--st-bg", bg);
   for (const layer of layers) {
-    put(layer, "background", tex ?? "");
+    const svg = tex;
+    // The SVG until its bitmap is ready, then the bitmap if the SVG is still what this layer shows.
+    put(layer, "background", svg ? raster(svg, () => written.get(layer)?.get("background") === svg && put(layer, "background", raster(svg, () => {}))) : "");
     put(layer, "opacity", tex && look ? String(look.strength) : "0");
   }
-  // What Liquid Glass does to the desktop behind the window: one backdrop filter under everything the window holds.
-  for (const m of mats) put(m, "-webkit-backdrop-filter", filter), put(m, "backdrop-filter", filter);
+  // What Liquid Glass does to the desktop (and the wash) behind the window's content.
+  for (const app of apps) put(app, "-webkit-backdrop-filter", filter), put(app, "backdrop-filter", filter);
   if (look && !("studio" in html.dataset)) html.dataset.studio = "";
   else if (!look && "studio" in html.dataset) delete html.dataset.studio;
   // data-see: the content lets the window's colour through (styles/studio.css, glass.css), and the window asks for
   // the Clear glass, whose blur the material sets (data/settings.ts).
   if (look && !("see" in html.dataset)) html.dataset.see = "";
   else if (!look && "see" in html.dataset) delete html.dataset.see;
-  return apps.length > 0 && (!tex || layers.length > 0) && mats.length > 0;
+  return apps.length > 0 && (!tex || layers.length > 0);
 }
 
 /* Presets and saved themes ------------------------------------------------------------------------------------ */

@@ -1,13 +1,13 @@
 /*
  * Theme Studio.
  *
- * In the window: a look paints the whole window with one continuous wash (--st-bg on .app, data/look.ts apply()) and
+ * In the window: a look paints the whole window with one continuous wash (--st-bg on <body>, data/look.ts apply()) and
  * its texture. The chrome (title bar, rail, sidebar, page strip, status bar) lets it through; the content is a veil of
  * the theme's page over it, as solid as the look's material says, so the wash runs on under the grid and editor while
  * ink, syntax and semantic colours stay the theme's own. Over Liquid Glass the wash is a translucent tint of the glass
  * and the material sets what the glass does to the desktop. The panel's own styles are in studio-panel.css.
  */
-/* The wash is set on .app itself (data/look.ts apply): not inherited, so changing it restyles .app alone. */
+/* The wash is set on <body> itself (data/look.ts apply): not inherited, so changing it restyles <body> alone. */
 @property --st-bg {
   syntax: "*";
   inherits: false;
@@ -120,13 +120,6 @@ html[data-studio][data-see] .tab.on {
 html[data-studio][data-see] .pg.on {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / calc(var(--st-sheen, 0) * 0.45));
 }
-/* What Liquid Glass does to the desktop behind the window (data/look.ts backdrop): one filter, under everything. */
-.st-mat {
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  pointer-events: none;
-}
 /* The texture stays on the chrome: over the content pane only 10% of it shows (its rect from data/studio.ts). */
 html[data-studio][data-see] .st-tex {
   -webkit-mask:
@@ -136,20 +129,21 @@ html[data-studio][data-see] .st-tex {
   mask-composite: exclude;
 }
 
-/* The window is the stacking context its texture layer sits in, under everything the window holds. */
+/* The wash is under the window (.app), so over Liquid Glass the material's backdrop filter on .app (data/look.ts
+   backdrop) takes the desktop and the wash together. .app is the stacking context its texture layer sits in, under
+   everything the window holds. */
+html[data-studio] body {
+  background: var(--st-bg);
+}
 html[data-studio] .app {
   position: relative;
   z-index: 0;
-  background: var(--st-bg);
 }
 .st-tex {
   position: absolute;
   inset: 0;
   z-index: -1;
   pointer-events: none;
-}
-.studio-editing .st-tex {
-  will-change: opacity;
 }
 html[data-studio] :is(.titlebar, .rail, .sidebar, .pages, .status) {
   background: transparent;

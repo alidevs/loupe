@@ -340,7 +340,6 @@ export function App() {
 
   return (
     <div className={`app ws-${own ? loc.ws : usable && !empty ? loc.ws : usable ? "empty" : "welcome"}`} style={{ ["--side-w" as string]: `${sidebarWidth}px` }}>
-      {looked && <i className="st-mat" aria-hidden="true" />}
       {looked && <i className="st-tex" aria-hidden="true" />}
       <Titlebar />
       <Rail welcome={welcome} />

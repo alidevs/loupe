@@ -196,6 +196,9 @@ export function startStudioEffects() {
   useStore.subscribe((s, p) => s.active !== p.active && follow(s.active));
   useStudio.subscribe((s, p) => (s.themes !== p.themes || s.drafts !== p.drafts || s.global !== p.global || s.perConn !== p.perConn || s.conn !== p.conn) && paint());
   new MutationObserver(paint).observe(html, { attributes: true, attributeFilter: ["data-theme", "data-palette", "data-glass"] });
+  // On a screen of another scale the texture's bitmap is drawn again at that scale (data/look.ts raster).
+  const scale = () => matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener("change", () => (paint(), scale()), { once: true });
+  scale();
   paint();
   // Where the content pane is, for the texture's mask (styles/studio.css): only on resize, never per frame.
   const rect = new ResizeObserver(() => {
