@@ -1,7 +1,7 @@
 // Theme Studio: a panel beside the workspace where the window's chrome colour is made, live. The lens shows the window
 // through a loupe (a fisheye of the chrome's colour, the content outlined) with colour points set on its glass; a scale
 // round it sets the intensity; one dial sets the texture (outer ring) and its strength (inner knob).
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { create } from "zustand";
 import { ArrowCounterClockwise, CaretDown, CaretLeft, Check, CopySimple, DotsThree, Drop, Globe, Monitor, Moon, PencilSimple, SlidersHorizontal, Sun, Trash, X } from "@phosphor-icons/react";
 import { useGlass, useSettings, type Settings } from "../data/settings";
@@ -806,6 +806,11 @@ function Material({ look }: { look: Look | null }) {
 const LENS = 300;
 const DIAL = 152;
 
+/** The lens gives way in short windows so the instruments always stand above the footer: the rest of the bay is 328px
+ *  tall, the footer 60 and the panel's margins 90. */
+const lensFit = () => Math.max(180, Math.min(LENS, window.innerHeight - 478));
+const onResize = (cb: () => void) => (window.addEventListener("resize", cb), () => window.removeEventListener("resize", cb));
+
 /** With no theme chosen (Original) the instruments stay in place, resting, so nothing moves when one is. */
 const IDLE: Look = { points: [], intensity: 0.5, texture: "clear", strength: 0, accent: false };
 
@@ -837,6 +842,7 @@ export function Studio() {
   const [advanced, setAdvanced] = useState(false);
   const close = () => useStudio.setState({ open: false, sel: null });
   const editing = useStudio((s) => s.editing);
+  const d = useSyncExternalStore(onResize, lensFit);
   // While the Studio is out, the texture is a layer of its own, so turning its strength only recomposites it.
   useEffect(() => {
     document.documentElement.classList.add("studio-editing");
@@ -852,7 +858,7 @@ export function Studio() {
       }}
     >
       <section className="lz-bay">
-        <Lens look={look} g={g} d={LENS} panel={panel} />
+        <Lens look={look} g={g} d={d} panel={panel} />
         <div className={`lz-deck${look ? "" : " idle"}`} inert={!look} style={{ "--dial": `${DIAL}px` } as CSSProperties}>
           <TextureDial look={look ?? IDLE} g={g} size={DIAL} />
           <Palettes />
