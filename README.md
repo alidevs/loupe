@@ -29,7 +29,13 @@ macOS 13 or later, Apple Silicon and Intel. Signed and notarized. [Other ways to
 - **Write SQL safely.** Changes run in a transaction that waits for Commit or Roll Back. Production asks before a change runs and again before it commits.
 - **Build dashboards** from plain SQL, with typed variables and scheduled refresh.
 - **Investigate** with plain-English query plans, a record's history rebuilt from related rows, schema drift between two databases, and live server activity with blocking chains.
+- **Make it yours** in Theme Studio: paint the window on the lens, add a texture, choose a material, and give each connection its own colour.
 - **Keep passwords in the Keychain.** Loupe stores them nowhere else.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset=".github/assets/studio-dark.webp">
+  <img src=".github/assets/studio-light.webp" alt="Theme Studio beside a table: a lens with colour points, a texture dial, colour palettes and the theme list">
+</picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/sql-dark.webp">

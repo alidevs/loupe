@@ -35,6 +35,17 @@ Each chart is a query. Pick from numbers, gauges, lines, areas, bars, combos, wa
 
 On slow or unreliable networks Loupe keeps working and never sends anything twice; see [How SQL runs](execution.md#slow-and-unreliable-networks).
 
+## Theme Studio
+
+Everything about how Loupe looks lives in **Theme Studio** (Settings → Appearance, or **Theme Studio** in <kbd>⌘P</kbd>).
+
+- **Theme**: Loupe's own palette (Default) in light and dark, plus Rosé Pine, Catppuccin, Vesper and Cyberdream with their variants. Light, Dark or Auto (follow the Mac), and Liquid Glass.
+- **Colour** (optional): place colour points on the lens to paint the window, set how strongly with the scale around it, and pick a texture and its strength on the dial. Start from one of Loupe's colours or a palette, and save your own. Original keeps the theme's own colours.
+- **Per connection**: give one connection its own colour, so Production never looks like your local database.
+- **Material** (Advanced): Satin, Frost or Prism, or set transparency, sheen and reflections yourself; with Liquid Glass, also the blur, saturation and brightness of the desktop behind the window.
+
+Text, SQL highlighting, data and status colours keep the theme's own colours and contrast under any colour or material, and the Production and Staging badges stay distinct.
+
 ## Made for the Mac
 
-Loupe's own palette (**Default** in Settings → Appearance) in light and dark, plus Rosé Pine, Catppuccin, Vesper and Cyberdream, all set in Geist. Native window chrome, optional Liquid Glass (the title bar, sidebar and status bar on the Mac's glass, tinted with the theme, while tables, editors and documents stay solid; with its own Glass contrast), **Go to anything** on <kbd>⌘P</kbd>, a connection switcher on <kbd>⌘K</kbd>, and keyboard shortcuts for almost everything.
+All set in Geist, with native window chrome, **Go to anything** on <kbd>⌘P</kbd>, a connection switcher on <kbd>⌘K</kbd>, and keyboard shortcuts for almost everything. With Liquid Glass on, Glass contrast (Settings → Appearance) strengthens tints, separators, quiet text and selection.
