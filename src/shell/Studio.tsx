@@ -691,16 +691,15 @@ function Themes({ g }: { g: Ground }) {
   );
 }
 
+/** Equal hard-edged bands, one per colour, as one background (no child boxes for a button to size). */
+const bands = (cs: string[]) => `linear-gradient(90deg, ${cs.map((c, i) => `${c} ${(i * 100) / cs.length}% ${((i + 1) * 100) / cs.length}%`).join(", ")})`;
+
 /** One click recolours every point from a palette, in order. */
 function Palettes() {
   return (
     <div className="lz-pals" role="group" aria-label="Palettes">
       {PALETTES.map((p) => (
-        <button key={p.name} className="lz-pal" data-tip={p.name} aria-label={`${p.name} palette`} onClick={() => recolor(p.colors)}>
-          {p.colors.map((c) => (
-            <i key={c} style={{ background: c }} />
-          ))}
-        </button>
+        <button key={p.name} className="lz-pal" data-tip={p.name} aria-label={`${p.name} palette`} onClick={() => recolor(p.colors)} style={{ background: bands(p.colors) }} />
       ))}
     </div>
   );
