@@ -5,11 +5,13 @@ import "./styles/base.css";
 import "./styles/values.css";
 import "./styles/shell.css";
 import "./styles/glass.css";
+import "./styles/studio.css";
 import { App } from "./App";
 import { CrashBoundary } from "./shell/Crash";
 import { logCrash } from "./shell/crashReport";
 import { useStore } from "./store";
 import { startSettingsEffects } from "./data/settings";
+import { startStudioEffects } from "./data/studio";
 import { hydrate } from "./data/queries";
 import { api } from "./data/api";
 import { setRegion } from "./lib/format";
@@ -19,6 +21,7 @@ if (import.meta.env.DEV) Object.assign(window, { loupe: useStore });
 
 // Appearance first, so the first paint is already in the right theme.
 startSettingsEffects();
+startStudioEffects();
 
 // SQL, identifiers and JSON are not prose: no spell check, autocorrect, auto-capitalisation or autofill on any
 // editable surface, including ones that appear later. Components set the same attributes themselves; this is the net.

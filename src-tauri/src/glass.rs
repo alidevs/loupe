@@ -1,4 +1,4 @@
-//! Liquid Glass (Settings → Appearance). The window's own material sits behind a transparent webview: on macOS 26 and
+//! Liquid Glass (Theme Studio). The window's own material sits behind a transparent webview: on macOS 26 and
 //! later an NSGlassEffectView in its Regular style, on older versions the sidebar NSVisualEffectView (Tauri falls back
 //! by itself). The page lays the theme's colours over it (src/styles/glass.css). Reduce Transparency and Increase
 //! Contrast keep the window opaque; the page asks again whenever the window regains focus, so changing either takes
@@ -21,16 +21,21 @@ pub enum Material {
     Vibrancy = 3,
 }
 
-/// What the window shows now, so asking again with nothing changed (every focus) touches nothing.
-static APPLIED: Mutex<Option<Material>> = Mutex::new(None);
+/// What the window shows now (and whether in the Clear style), so asking again with nothing changed (every focus)
+/// touches nothing.
+static APPLIED: Mutex<Option<(Material, bool)>> = Mutex::new(None);
 
 /// Regular, untinted: it adapts its own brightness to what is behind the window (a light desktop is dimmed under a dark
 /// window, a dark one lifted under a light window) and keeps the desktop's colours, so the page's theme tints read the
 /// same over any desktop. The Clear style does not adapt: a dark theme over a light desktop needed the glass tinted
-/// nearly opaque to stay readable. A tint on Regular only greys it. Not async: Tauri runs it on the main thread, where
-/// AppKit has to be called.
+/// nearly opaque to stay readable. A tint on Regular only greys it.
+///
+/// `clear`: a Theme Studio material is on screen. It sets its own blur, saturation and brightness over the glass (a
+/// backdrop filter in the page, which samples this view), so it asks for the Clear style, the one that blurs least and
+/// leaves the most to that filter. Not async: Tauri runs it on the main thread, where AppKit has to be called.
 #[tauri::command]
-pub fn set_glass(window: WebviewWindow, on: bool) -> Material {
+pub fn set_glass(window: WebviewWindow, on: bool, clear: Option<bool>) -> Material {
+    let clear = clear.unwrap_or(false);
     let state = if !on {
         Material::Off
     } else if wants_opaque() {
@@ -41,10 +46,10 @@ pub fn set_glass(window: WebviewWindow, on: bool) -> Material {
         Material::Vibrancy
     };
     let mut applied = APPLIED.lock().unwrap();
-    if *applied == Some(state) || (applied.is_none() && state == Material::Off) {
+    if *applied == Some((state, clear)) || (applied.is_none() && state == Material::Off) {
         return state;
     }
-    *applied = Some(state);
+    *applied = Some((state, clear));
     let glass = matches!(state, Material::Glass | Material::Vibrancy);
     set_opaque(&window, !glass);
     if glass {
@@ -54,7 +59,7 @@ pub fn set_glass(window: WebviewWindow, on: bool) -> Material {
         // black under the glass is invisible and keeps the system shape.
         let _ = window.set_background_color(Some(Color(0, 0, 0, 1)));
         // The first effect the system supports wins.
-        let fx = EffectsBuilder::new().effect(Effect::LiquidGlassRegular).effect(Effect::Sidebar);
+        let fx = EffectsBuilder::new().effect(if clear { Effect::LiquidGlassClear } else { Effect::LiquidGlassRegular }).effect(Effect::Sidebar);
         let _ = window.set_effects(fx.build());
     } else {
         // The page sets the opaque background colour of its theme again (src/data/settings.ts).

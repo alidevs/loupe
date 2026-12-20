@@ -1,8 +1,10 @@
 /*
- * Liquid Glass (Settings → Appearance). The window's own glass is behind the page (src-tauri/src/glass.rs): untinted,
+ * Liquid Glass (Theme Studio). The window's own glass is behind the page (src-tauri/src/glass.rs): untinted,
  * it dims or lifts what is behind the window to suit the appearance and keeps its colours. The theme's colour is all
  * laid on here. data-glass on <html> says the glass is there; data-glass-contrast, Loupe's own Increase Contrast,
- * strengthens every tint, separator and quiet ink.
+ * strengthens every tint, separator and quiet ink. A Theme Studio look (data-see, styles/studio.css) draws with the same
+ * split whether or not the glass is there: its window colour takes the glass's place, and its material lets the content
+ * through.
  *
  * Two materials, the same split the opaque themes draw with --bg-1 and --bg:
  *   chrome   title bar, rail, sidebar, page strip, status bar: the window's glass under one tint of the theme's chrome
@@ -26,7 +28,7 @@
  * The theme's tokens are captured solid on <html> (*-s) and redefined on <body>, so every component follows without
  * its own rule. Inside the content --bg is transparent: cells and rows paint the surface they sit on.
  */
-html[data-glass] {
+html:is([data-glass], [data-see]) {
   --bg-s: var(--bg);
   --bg-1-s: var(--bg-1);
   --bg-2-s: var(--bg-2);
@@ -57,7 +59,7 @@ html[data-glass] {
 }
 /* A dark theme over a bright desktop is the hard case: the glass there is a mid grey, and only a strong tint keeps the
    chrome a calm graphite instead of a muddy grey. */
-html[data-glass][data-theme="dark"] {
+html:is([data-glass], [data-see])[data-theme="dark"] {
   --a-chrome: 76%;
   --a-elev: 94%;
   /* Lifts of the ink in dark content: panel, band and hover, pressed, raised. */
@@ -68,14 +70,14 @@ html[data-glass][data-theme="dark"] {
   --q-3: 25%;
   --q-4: 36%;
 }
-html[data-glass][data-glass-contrast] {
+html:is([data-glass], [data-see])[data-glass-contrast] {
   --a-chrome: 72%;
   --a-panel: 75%;
   --a-fill: 90%;
   --a-field: 88%;
   --a-elev: 97%;
 }
-html[data-glass][data-glass-contrast][data-theme="dark"] {
+html:is([data-glass], [data-see])[data-glass-contrast][data-theme="dark"] {
   --a-chrome: 86%;
   --i-1: 5%;
   --i-2: 8%;
@@ -83,7 +85,7 @@ html[data-glass][data-glass-contrast][data-theme="dark"] {
   --i-4: 16%;
 }
 
-html[data-glass] body {
+html:is([data-glass], [data-see]) body {
   background: transparent;
   --glass: color-mix(in srgb, var(--bg-1-s) var(--a-chrome), transparent);
   --quiet: color-mix(in srgb, var(--fg) var(--q-3), var(--fg-3-s));
@@ -106,7 +108,7 @@ html[data-glass] body {
 }
 /* Dark: the content is the theme's raised step (--bg-1), so it is not the deepest thing in the window; its band, panels
    and fills are lifts of the ink rather than the theme's steps, which were made to climb from the page below it. */
-html[data-glass][data-theme="dark"] body {
+html:is([data-glass], [data-see])[data-theme="dark"] body {
   --surface: color-mix(in srgb, var(--fg) 3%, var(--bg-1-s));
   --cover-1: color-mix(in srgb, var(--fg) var(--i-2), var(--surface));
   --bg-1: color-mix(in srgb, var(--fg) var(--i-1), transparent);
@@ -119,12 +121,12 @@ html[data-glass][data-theme="dark"] body {
   --sel-hover: color-mix(in srgb, var(--accent-s) 13%, color-mix(in srgb, var(--fg) 8%, var(--surface)));
   --elev: color-mix(in srgb, color-mix(in srgb, var(--elev-s) 70%, var(--bg-4-s)) var(--a-elev), transparent);
 }
-html[data-glass][data-theme="dark"] .grid {
+html:is([data-glass], [data-see])[data-theme="dark"] .grid {
   --cell-line: color-mix(in srgb, var(--accent-s) 50%, var(--accent-mark));
 }
 /* Increase Contrast: separators one step stronger, quiet ink and hints one step stronger, selection and the accent's
    tint carry more colour. Glass stays. */
-html[data-glass][data-glass-contrast] body {
+html:is([data-glass], [data-see])[data-glass-contrast] body {
   --line: var(--line-2-s);
   --line-2: var(--line-3-s);
   --row-line: var(--line-s);
@@ -135,7 +137,7 @@ html[data-glass][data-glass-contrast] body {
   --sel-hover: color-mix(in srgb, var(--accent-s) 20%, var(--sel-bg-s));
   --accent-bg: color-mix(in srgb, var(--accent-s) 14%, transparent);
 }
-html[data-glass][data-glass-contrast][data-theme="dark"] body {
+html:is([data-glass], [data-see])[data-glass-contrast][data-theme="dark"] body {
   --sel-bg: color-mix(in srgb, var(--accent-s) 20%, color-mix(in srgb, var(--fg) 9%, var(--surface)));
   --sel-hover: color-mix(in srgb, var(--accent-s) 24%, color-mix(in srgb, var(--fg) 12%, var(--surface)));
 }
@@ -145,51 +147,51 @@ html[data-glass][data-glass-contrast][data-theme="dark"] body {
    a solid surface keeps, and labels, counts and hints would fade first. Where you are in the navigation is a quiet
    lift of the ink with the accent on its icon; the accent's own tint went pink or brown on the glass of a colourful
    desktop. */
-html[data-glass] :is(.titlebar, .rail, .sidebar, .pages, .status) {
+html:is([data-glass], [data-see]) :is(.titlebar, .rail, .sidebar, .pages, .status) {
   background: var(--glass);
   --accent-bg: color-mix(in srgb, var(--accent-s) 8%, color-mix(in srgb, var(--fg) 9%, transparent));
   --fg-3: var(--fg-2-s);
   --fg-4: color-mix(in srgb, var(--quiet) 60%, var(--fg-2-s));
 }
-html[data-glass] .tab.on {
+html:is([data-glass], [data-see]) .tab.on {
   --tab-bg: var(--field);
 }
 
 /* Content surface: solid behind the whole workspace, so no view, panel or loading state lets the glass through. */
-html[data-glass] .main {
+html:is([data-glass], [data-see]) .main {
   background: var(--surface);
 }
 
 /* Bands: a workspace's toolbar and the inspector beside the grid are a step of the content, as on an opaque page. */
-html[data-glass] :is(.sql-bar, .hv-bar, .et-cov, .inspector, .xp) {
+html:is([data-glass], [data-see]) :is(.sql-bar, .hv-bar, .et-cov, .inspector, .xp) {
   background: var(--cover-1);
 }
 /* Covers: content scrolls under these, so they are solid. Rebinding the token rather than the background keeps hover
    and selection, which paint over them with their own rules. */
-html[data-glass] :is(.gc.gutter, .gc.sticky, .ai-day, .dh-head, .hv-day, .stepper, .jtable .ix, .pv-head) {
+html:is([data-glass], [data-see]) :is(.gc.gutter, .gc.sticky, .ai-day, .dh-head, .hv-day, .stepper, .jtable .ix, .pv-head) {
   --bg: var(--cover);
 }
 /* The grid's pinned cells (gutter, pinned key, a transposed grid's field names) keep covering what scrolls under them
    while their row is hovered or selected without focus: those tints are drawn over the cover, not see-through. */
-html[data-glass] :is(.gc.gutter, .gc.sticky) {
+html:is([data-glass], [data-see]) :is(.gc.gutter, .gc.sticky) {
   --bg-2: var(--bg-2-cover);
   --bg-3: var(--bg-3-cover);
 }
-html[data-glass] :is(.ghr, .dtb th, .jtable th, .jx-tbl th) {
+html:is([data-glass], [data-see]) :is(.ghr, .dtb th, .jtable th, .jx-tbl th) {
   --bg-1: var(--cover-1);
 }
-html[data-glass] .ghr .gh:not(.gutter, .sticky) {
+html:is([data-glass], [data-see]) .ghr .gh:not(.gutter, .sticky) {
   background: transparent;
 }
 /* Overlays over a view, and marks that sit on a line (their colour hid the line under them). */
-html[data-glass] :is(.jf, .dh-stage, .we-stage, .scrim.cm-layer, .et-dot, .et-stop, .cm-card.live, .cm-card.cur) {
+html:is([data-glass], [data-see]) :is(.jf, .dh-stage, .we-stage, .scrim.cm-layer, .et-dot, .et-stop, .cm-card.live, .cm-card.cur) {
   --bg: var(--cover);
 }
 /* Fields: a tint of the page, so an input reads as a place to type on any surface. */
-html[data-glass] :is(.field, .goto, .ed-in, .ed-exact, .ae-in, .ae-list, .fb, .et-zone-other select, .wm-bar .btn.outline) {
+html:is([data-glass], [data-see]) :is(.field, .goto, .ed-in, .ed-exact, .ae-in, .ae-list, .fb, .et-zone-other select, .wm-bar .btn.outline) {
   --bg: var(--field);
 }
 /* The editor's gutter is part of the editor panel, not a second layer on it. */
-html[data-glass] .sql-ed .cm-gutters {
+html:is([data-glass], [data-see]) .sql-ed .cm-gutters {
   background: transparent;
 }

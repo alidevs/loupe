@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ClockCounterClockwise, Code, Database, PaintBrush, Robot, X } from "@phosphor-icons/react";
+import { ClockCounterClockwise, Code, Database, PaintBrush, Robot, X } from "@phosphor-icons/react";
 import { api, isDbError, type ExportFormat } from "../data/api";
-import { MAX_ROW_LIMIT, useGlass, useSettings, type Settings } from "../data/settings";
-import { FAMILIES, resolveTheme, type Family } from "../data/themes";
+import { MAX_ROW_LIMIT, useGlass, useSettings } from "../data/settings";
+import { FAMILIES } from "../data/themes";
 import { plural } from "../lib/format";
 import { useStore } from "../store";
 import { Row, Seg, Switch, useSheetEscape } from "../ui/Controls";
 import { AiAccess } from "./AiAccess";
+import { lookOf, useStudio } from "../data/studio";
+import { ground, wash } from "../data/look";
 import "../styles/settings.css";
 
 type Section = "appearance" | "data" | "editor" | "history" | "ai";
@@ -62,158 +64,39 @@ function Sheet() {
 }
 
 /* Appearance ------------------------------------------------------------------ */
-const APPEARANCE: [Settings["appearance"], string][] = [
-  ["system", "System"],
-  ["light", "Light"],
-  ["dark", "Dark"],
-];
-
-const systemDark = () => window.matchMedia("(prefers-color-scheme: dark)").matches;
-
-/** A miniature of the app in one theme: titlebar and tabs, sidebar, a grid with a selected row, a line of SQL. Its
- *  colours are the theme's real tokens and the app's own classes, so it shows exactly what the app will look like. */
-function Mini({ mode, palette }: { mode: "light" | "dark"; palette: string | null }) {
-  return (
-    <span className="tp" data-theme={mode} data-palette={palette ?? undefined} aria-hidden="true">
-      <span className="tp-title">
-        <i className="tp-dots" />
-        <span className="tp-tab on">
-          <i className="tp-eng" />
-          <span className="tp-tn">assessments</span>
-          <b className="env env-production">prod</b>
-        </span>
-        <span className="tp-tab">
-          <span className="tp-tn">storefront</span>
-        </span>
-      </span>
-      <span className="tp-side">
-        <i />
-        <i className="on" />
-        <i />
-        <i />
-        <i />
-        <i />
-      </span>
-      <span className="tp-main">
-        <span className="tp-row head">
-          <span>id</span>
-          <span>name</span>
-          <span className="r">state</span>
-        </span>
-        {[0, 1, 2, 3].map((n) => (
-          <span key={n} className={`tp-row${n === 1 ? " on" : ""}`}>
-            <span className="tp-num">{1040 + n * 7}</span>
-            <i className="tp-txt" style={{ width: `${[48, 38, 56, 42][n]}%` }} />
-            <span className={`tp-tag ${n === 2 ? "warn" : "good"}`} />
-          </span>
-        ))}
-        <span className="tp-sql">
-          <span className="t-kw">select</span> name <span className="t-kw">from</span> users
-          <br />
-          <span className="t-kw">where</span> id <span className="t-op">=</span> <span className="t-nu">42</span> <span className="t-kw">and</span> state <span className="t-op">=</span> <span className="t-st">'active'</span>
-          <br />
-          <span className="t-cm">-- 1 row</span>
-        </span>
-      </span>
-      <span className="tp-insp">
-        <i className="tp-ttl" />
-        {(
-          [
-            ["k1", "j-s", '"active"'],
-            ["k2", "j-n", "42"],
-            ["k3", "j-b", "true"],
-            ["k4", "j-z", "null"],
-          ] as const
-        ).map(([k, c, val]) => (
-          <span key={k} className="tp-kv">
-            <i className={k} />
-            <span className={c}>{val}</span>
-          </span>
-        ))}
-        <span className="tp-diff">
-          <i className="rem" />
-          <i className="add" />
-        </span>
-      </span>
-    </span>
-  );
-}
-
-function ThemeCard({ f }: { f: Family }) {
-  const { theme, themeVariant, appearance, set } = useSettings();
-  const [hover, setHover] = useState<string | null>(null);
-  const want = appearance === "system" ? (systemDark() ? "dark" : "light") : appearance;
-  const chosen = theme === f.id;
-  const shown = resolveTheme(f.id, hover ?? (chosen ? themeVariant : "auto"), want);
-  const both = !!f.auto.light && f.variants.length > 1;
-  const pickVariant = (id: string) => set({ theme: f.id, themeVariant: id });
-  const auto = chosen && !f.variants.some((x) => x.id === themeVariant);
-  return (
-    <div className={`tc${chosen ? " on" : ""}`}>
-      <button className="tc-prev" role="radio" aria-checked={chosen} aria-label={f.name} onClick={() => set({ theme: f.id, themeVariant: chosen ? themeVariant : "auto" })}>
-        <Mini mode={shown.mode} palette={shown.palette} />
-        {chosen && (
-          <span className="tc-check">
-            <Check size={10} weight="bold" />
-          </span>
-        )}
-      </button>
-      <span className="tc-name">{f.name}</span>
-      {f.variants.length > 0 && (
-        <div className="tc-vars" onMouseLeave={() => setHover(null)}>
-          {both && (
-            <button className={`tc-var${auto ? " on" : ""}`} onMouseEnter={() => setHover("auto")} onClick={() => pickVariant("auto")} data-tip={`${f.variants.find((x) => x.id === f.auto.light)?.name} in light, ${f.variants.find((x) => x.id === f.auto.dark)?.name} in dark`}>
-              Auto
-            </button>
-          )}
-          {f.variants.map((x) => (
-            <button key={x.id} className={`tc-var${chosen && (themeVariant === x.id || (!both && auto)) ? " on" : ""}`} onMouseEnter={() => setHover(x.id)} onClick={() => pickVariant(x.id)}>
-              <i className="tc-dot" data-theme={x.mode} data-palette={x.id} />
-              {x.name}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const GLASS_HINT = {
-  off: "The title bar, sidebar and status bar sit on the Mac's glass, tinted with the theme. Tables, editors and documents stay solid.",
-  glass: "The title bar, sidebar and status bar sit on the Mac's glass, tinted with the theme. Tables, editors and documents stay solid.",
-  vibrancy: "This version of macOS has no Liquid Glass: Loupe uses its translucent sidebar material instead.",
-  reduced: "Reduce Transparency or Increase Contrast is on in System Settings › Accessibility › Display, so Loupe stays opaque.",
-};
-
+/** Themes, light and dark, Liquid Glass and colour all live in Theme Studio; this pane says what is on and opens it. */
 function Appearance() {
-  const { appearance, theme, themeVariant, glass, glassContrast, set } = useSettings();
+  const { theme, themeVariant, appearance, glass, glassContrast, set } = useSettings();
   const glassState = useGlass((s) => s.state);
-  const want = appearance === "system" ? (systemDark() ? "dark" : "light") : appearance;
-  const r = resolveTheme(theme, themeVariant, want);
+  const colour = useStudio((s) => s.themes.find((t) => t.id === s.global)?.name);
   const f = FAMILIES.find((x) => x.id === theme)!;
-  const fixed = !r.follows && r.palette ? f.variants.find((x) => x.id === r.palette) : null;
+  const variant = f.variants.find((x) => x.id === themeVariant)?.name;
+  const mode = { system: "follows the Mac", light: "light", dark: "dark" }[appearance];
   return (
     <>
-      <Row
-        label="Appearance"
-        hint={fixed ? `${f.name} ${fixed.name} is ${fixed.mode}, so it stays ${fixed.mode}. Choose Auto to follow this setting.` : "System follows the Mac and changes the moment it does."}
-      >
-        <Seg label="Appearance" value={appearance} options={APPEARANCE} onChange={(v) => set({ appearance: v })} />
-      </Row>
-      <Row label="Liquid Glass" hint={GLASS_HINT[glassState]}>
-        <Switch label="Liquid Glass" on={glass} onChange={(v) => set({ glass: v })} />
+      <Row label="Theme" hint={`${f.name}${variant ? ` ${variant}` : `, ${mode}`}${colour ? ` · ${colour}` : ""}${glass ? " · Liquid Glass" : ""}`}>
+        <button
+          className="btn outline"
+          onClick={() => {
+            useStore.getState().set({ settingsOpen: false });
+            useStudio.setState({ open: true });
+          }}
+        >
+          <StudioSwatch />
+          Open Theme Studio
+        </button>
       </Row>
       <Row label="Glass contrast" hint={!glass ? "Available with Liquid Glass." : glassState === "reduced" ? "Not available while macOS keeps Loupe opaque." : "Stronger tints, separators, quiet text and selection."}>
         <Switch label="Glass contrast" on={glass && glassContrast} disabled={!glass || glassState === "reduced"} onChange={(v) => set({ glassContrast: v })} />
       </Row>
-      <div className="st-sub">Theme</div>
-      <div className="tcs" role="radiogroup" aria-label="Theme">
-        {FAMILIES.map((x) => (
-          <ThemeCard key={x.id} f={x} />
-        ))}
-      </div>
     </>
   );
+}
+/** The look every connection shows, as it lands in the chrome (deepened a little so a whisper still shows). */
+function StudioSwatch() {
+  const look = useStudio((s) => lookOf(s.global, s));
+  useSettings((s) => s.appearance);
+  return <i className="lz-sw" style={{ background: look ? wash({ ...look, intensity: Math.max(0.5, look.intensity) }, ground(), false) : undefined }} />;
 }
 /* Data ------------------------------------------------------------------------ */
 const FORMATS: [ExportFormat, string][] = [

@@ -1,0 +1,984 @@
+/* Theme Studio panel (shell/Studio.tsx), loaded with it on demand. */
+/* Panel ------------------------------------------------------------------------------------------------------------ */
+/*
+ * Two leaves: the instruments (lens, then the texture dial beside the palettes) and the theme library, with the ground
+ * (appearance, Liquid Glass) and saving along the bottom. The panel is solid and neutral (the theme's own elevated
+ * surface, never tinted by the look or the glass behind it), so the only colour in it is the colour being made.
+ */
+.lz {
+  --spring: cubic-bezier(0.22, 1.32, 0.36, 1);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --bay: 432px;
+  --hair: color-mix(in srgb, var(--fg) 9%, transparent);
+  --hover: color-mix(in srgb, var(--fg) 6%, transparent);
+  --press: color-mix(in srgb, var(--fg) 10%, transparent);
+  position: fixed;
+  z-index: 45;
+  top: 52px;
+  right: 12px;
+  width: calc(var(--bay) + 336px);
+  max-height: calc(100vh - 90px);
+  display: grid;
+  grid-template-columns: var(--bay) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+  border-radius: 20px;
+  color: var(--fg);
+  /* The elevated surface over the theme's solid page: opaque, so neither the look nor the desktop shows through. */
+  background: linear-gradient(var(--elev-s, var(--elev)), var(--elev-s, var(--elev))), var(--bg-s, var(--bg));
+  box-shadow: var(--shadow-pop);
+  animation: lz-in 0.42s var(--ease) both;
+}
+@keyframes lz-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px) scale(0.985);
+  }
+}
+.lz-bay {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  padding: 16px 32px 28px;
+}
+/* The library takes the instruments' height and scrolls inside it, however many themes there are. */
+.lz-lib {
+  height: 0;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  box-shadow: inset 1px 0 0 var(--hair);
+}
+
+/* Name, scope, actions. */
+.lz-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 22px 16px 14px 24px;
+}
+.lz-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+.lz-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0;
+  font: 600 var(--fs-9) / 1.2 var(--sans);
+  letter-spacing: -0.02em;
+}
+.lz-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lz-name.editing {
+  width: 100%;
+  height: 30px;
+  margin-left: -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  outline: 0;
+  color: var(--fg);
+  background: var(--bg-s, var(--bg));
+  box-shadow:
+    inset 0 0 0 1px var(--accent-line),
+    0 0 0 3px var(--accent-bg);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.lz-edited {
+  flex: none;
+  font: 500 var(--fs-2) var(--sans);
+  font-style: normal;
+  letter-spacing: 0;
+  color: var(--accent-mark);
+}
+.lz-scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-4);
+  color: var(--fg-2);
+  transition:
+    background 0.12s,
+    color 0.12s;
+}
+button.lz-scope:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.lz-scope svg:last-child {
+  color: var(--fg-3);
+}
+.lz-scope-name {
+  font: 500 var(--fs-3) var(--mono);
+  color: var(--fg);
+}
+.lz-actions {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  margin-right: -6px;
+}
+.lz-actions .btn.icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.lz-actions .btn.icon:hover {
+  background: var(--hover);
+}
+.lz-accent.on {
+  color: var(--accent-mark);
+}
+
+/* The lens and its intensity scale. */
+.lz-stage {
+  flex: none;
+  position: relative;
+  display: grid;
+  grid-template: 100% / 100%;
+  place-items: center;
+}
+.lz-stage > * {
+  grid-area: 1 / 1;
+}
+.lz-lens {
+  position: relative;
+  z-index: 2;
+  width: var(--d);
+  height: var(--d);
+  border-radius: 50%;
+  background: var(--bg-1);
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--fg) 6%, var(--bg-2-s, var(--bg-2))),
+    0 0 0 6.5px color-mix(in srgb, var(--fg) 20%, transparent),
+    0 12px 28px -8px rgba(0, 0, 0, 0.4),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+.lz-stage.off .lz-lens {
+  background: repeating-linear-gradient(135deg, var(--bg-1), var(--bg-1) 6px, var(--bg-2) 6px, var(--bg-2) 12px);
+}
+.lz-off {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 40px;
+  text-align: center;
+  color: var(--fg-3);
+  font-size: var(--fs-4);
+}
+.lz-glass,
+.lz-outline,
+.lz-shine {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.lz-outline polygon {
+  fill: none;
+  stroke: var(--fg);
+  stroke-opacity: 0.22;
+  stroke-dasharray: 2 3;
+}
+.lz-shine {
+  background:
+    radial-gradient(90% 55% at 32% 8%, rgba(255, 255, 255, 0.42), rgba(255, 255, 255, 0) 55%),
+    radial-gradient(circle, transparent 66%, rgba(0, 0, 0, 0.16) 100%);
+  mix-blend-mode: soft-light;
+}
+.lz-pts {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  cursor: copy;
+}
+.lz-pt {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  margin: -11px;
+  border-radius: 50%;
+  cursor: grab;
+  touch-action: none;
+  transition:
+    transform 0.28s var(--spring),
+    opacity 0.2s,
+    filter 0.2s;
+}
+.lz-pt i {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow:
+    0 0 0 2.5px #fff,
+    0 2px 8px rgba(0, 0, 0, 0.35),
+    inset 0 1px 1px rgba(255, 255, 255, 0.3);
+}
+/* Its reach: how far the colour spreads. */
+.lz-pt::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(36px + var(--s) * 88px);
+  height: calc(36px + var(--s) * 88px);
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 255, 255, 0.8);
+  transform: translate(-50%, -50%) scale(0.6);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.25s,
+    transform 0.35s var(--spring);
+}
+.lz-pt:hover {
+  transform: scale(1.12);
+}
+.lz-pt.held {
+  z-index: 1;
+  transform: scale(1.28);
+  cursor: grabbing;
+}
+.lz-pt:is(.sel, .held)::before {
+  opacity: 0.85;
+  transform: translate(-50%, -50%) scale(1);
+}
+.lz-pt.sel i {
+  box-shadow:
+    0 0 0 2.5px #fff,
+    0 0 0 5px color-mix(in srgb, var(--c) 45%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.35);
+}
+.lz-pt.leaving {
+  opacity: 0.35;
+  filter: grayscale(0.6);
+  transform: scale(0.72);
+}
+.lz-arc {
+  overflow: visible;
+  pointer-events: none;
+}
+.lz-stage.off .lz-arc {
+  opacity: 0.4;
+}
+.lz-stage.off .lz-arc-hit {
+  pointer-events: none;
+}
+.lz-arc:focus-visible {
+  outline: 0;
+}
+.lz-arc:focus-visible .lz-arc-pip {
+  stroke-width: 3;
+}
+.lz-arc-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 28;
+  pointer-events: stroke;
+  touch-action: none;
+}
+.lz-arc-track,
+.lz-arc-fill {
+  fill: none;
+  stroke-width: 3;
+  stroke-linecap: round;
+}
+.lz-arc-track {
+  stroke: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.lz-arc-fill {
+  stroke: var(--accent);
+}
+.lz-arc-tick {
+  stroke: var(--fg-4);
+}
+.lz-arc-pip {
+  fill: var(--seg-on);
+  stroke: var(--accent);
+  stroke-width: 2;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.3));
+  transition: cx 0.08s, cy 0.08s;
+}
+.lz-arc text {
+  font: 500 var(--fs-1) var(--sans);
+  letter-spacing: 0.06em;
+  fill: var(--fg-3);
+}
+
+/* The dial and the palettes share one band: the palettes stand exactly as tall as the dial, row for row. */
+.lz-deck {
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: var(--dial) minmax(0, 1fr);
+  column-gap: 32px;
+  align-items: start;
+  padding: 4px 0 40px;
+  transition:
+    opacity 0.3s var(--ease),
+    filter 0.3s var(--ease);
+}
+.lz-deck.idle {
+  opacity: 0.4;
+  filter: saturate(0.3);
+}
+.lz-dial {
+  position: relative;
+  width: var(--dial);
+  height: var(--dial);
+}
+.lz-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  cursor: grab;
+  touch-action: none;
+  background:
+    repeating-conic-gradient(color-mix(in srgb, var(--fg) 10%, transparent) 0 0.8deg, transparent 0.8deg 4deg),
+    radial-gradient(circle at 50% 30%, var(--bg-1-s, var(--bg-1)), var(--bg-3-s, var(--bg-3)));
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--fg) 24%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.18),
+    0 16px 32px -12px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.4),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.1);
+  transition: box-shadow 0.3s var(--ease);
+}
+.lz-ring:hover {
+  box-shadow:
+    0 0 0 0.5px color-mix(in srgb, var(--fg) 34%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.18),
+    0 20px 36px -12px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.45),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.1);
+}
+.lz-ring:active {
+  cursor: grabbing;
+}
+.lz-ring:focus-visible,
+.lz-knob:focus-visible {
+  outline-offset: 3px;
+}
+/* The notch: the texture under it is on. */
+.lz-ring::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -10px;
+  margin-left: -6px;
+  border: 6px solid transparent;
+  border-top: 8px solid var(--accent);
+  border-bottom: 0;
+}
+.lz-ring-in {
+  position: absolute;
+  inset: 0;
+  transition: transform 0.5s var(--spring);
+}
+.lz-ring-in i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--jewel);
+  height: var(--jewel);
+  margin: calc(var(--jewel) / -2);
+  border-radius: 50%;
+  background-color: var(--bg-1-s, var(--bg-1)) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent);
+  transition:
+    box-shadow 0.25s,
+    transform 0.25s var(--ease);
+}
+.lz-ring-in i.on {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--fg) 18%, transparent),
+    0 0 0 2.5px var(--accent),
+    0 2px 6px rgba(0, 0, 0, 0.3);
+}
+.lz-knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(var(--dial) / 2);
+  height: calc(var(--dial) / 2);
+  margin: calc(var(--dial) / -4);
+  border-radius: 50%;
+  cursor: grab;
+  touch-action: none;
+  background: conic-gradient(from 225deg, var(--accent) calc(var(--k) * 270deg), color-mix(in srgb, var(--fg) 12%, var(--seg-on)) 0 270deg, transparent 0);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.3),
+    0 4px 10px -2px rgba(0, 0, 0, 0.4);
+}
+.lz-knob::before {
+  content: "";
+  position: absolute;
+  inset: 5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 30%, var(--seg-on), var(--bg-3-s, var(--bg-3)));
+  box-shadow: inset 0 -2px 4px rgba(0, 0, 0, 0.12);
+}
+.lz-knob i {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--dial) * 0.075);
+  bottom: 50%;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  transform-origin: 50% 100%;
+  background: var(--accent);
+  transition: transform 0.2s var(--spring);
+}
+.lz-dial-txt {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 12px);
+  transform: translateX(-50%);
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  white-space: nowrap;
+  font-size: var(--fs-4);
+  color: var(--fg-3);
+}
+.lz-dial-txt b {
+  font: 600 var(--fs-6) var(--sans);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+.lz-dial-txt .mono {
+  font-variant-numeric: tabular-nums;
+}
+.lz-pals {
+  height: var(--dial);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 10px;
+}
+.lz-pal {
+  display: flex;
+  overflow: hidden;
+  border-radius: 8px;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--fg) 10%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.1);
+  transition:
+    transform 0.25s var(--ease),
+    box-shadow 0.25s var(--ease);
+}
+.lz-pal i {
+  flex: 1;
+}
+.lz-pal:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--fg) 16%, transparent),
+    0 8px 16px -8px rgba(0, 0, 0, 0.45);
+}
+.lz-pal:active {
+  transform: scale(0.97);
+  transition-duration: 0.08s;
+}
+
+/* Theme library: your own, then Loupe's; each a row with a small window in its own colour. */
+.lz-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 0 12px 16px;
+  mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 20px), transparent);
+}
+.lz-themes {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.lz-group {
+  margin: 14px 12px 6px;
+  font: 600 var(--fs-2) var(--sans);
+  color: var(--fg-3);
+}
+.lz-group:first-child {
+  margin-top: 8px;
+}
+.lz-none {
+  margin: 0 12px 4px;
+  font-size: var(--fs-4);
+  line-height: 1.45;
+  color: var(--fg-3);
+}
+.lz-theme {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 12px;
+  border-radius: 11px;
+  text-align: left;
+  transition: background 0.15s;
+}
+.lz-theme:hover {
+  background: var(--hover);
+}
+.lz-theme:active {
+  background: var(--press);
+}
+.lz-theme.on {
+  background: var(--press);
+}
+.lz-win {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 64px;
+  aspect-ratio: 16 / 10;
+  border-radius: 8px;
+  overflow: hidden;
+  background-color: var(--bg-1-s, var(--bg-1));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--fg) 12%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.1);
+  transition:
+    transform 0.3s var(--ease),
+    box-shadow 0.2s var(--ease);
+}
+/* The window's lights, then its content. */
+.lz-win::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: 7%;
+  top: 9%;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--fg) 28%, transparent);
+  box-shadow:
+    6px 0 0 color-mix(in srgb, var(--fg) 28%, transparent),
+    12px 0 0 color-mix(in srgb, var(--fg) 28%, transparent);
+}
+.lz-win-tex {
+  position: absolute;
+  inset: 0;
+}
+.lz-win b {
+  position: absolute;
+  left: 36%;
+  top: 30%;
+  right: 0;
+  bottom: 0;
+  border-top-left-radius: 5px;
+  background: var(--bg-s, var(--bg));
+  box-shadow: -0.5px -0.5px 0 color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.lz-theme:hover .lz-win {
+  transform: scale(1.04);
+}
+.lz-theme.on .lz-win {
+  box-shadow:
+    0 0 0 2px var(--elev-s, var(--elev)),
+    0 0 0 3.5px var(--accent),
+    0 4px 10px -4px rgba(0, 0, 0, 0.4);
+}
+.lz-theme-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--fs-6);
+  color: var(--fg-2);
+  transition: color 0.15s;
+}
+.lz-theme-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lz-theme.on .lz-theme-name,
+.lz-theme:hover .lz-theme-name {
+  color: var(--fg);
+}
+.lz-theme.on .lz-theme-name {
+  font-weight: 550;
+}
+.lz-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+/* Themes: each in its own colours (the swatch carries data-theme and data-palette, so its tokens are the theme's own,
+   not the window's), the chosen one's variants under it. */
+.lz-bwin {
+  background-color: var(--bg-1);
+}
+.lz-bwin b {
+  background: var(--bg);
+}
+.lz-bwin b::before {
+  content: "";
+  position: absolute;
+  left: 14%;
+  top: 24%;
+  width: 46%;
+  height: 16%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.lz-vars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 2px 12px 8px 90px;
+}
+.lz-vars button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-3);
+  color: var(--fg-2);
+  box-shadow: inset 0 0 0 1px var(--hair);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.lz-vars button:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.lz-vars button.on {
+  color: var(--fg);
+  background: var(--press);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+/* A variant's swatch: its page with its accent, from its own tokens. */
+.lz-vdot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--bg) 50%, var(--accent) 50%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 20%, transparent);
+}
+.lz-modes.fixed button:not(.on) {
+  opacity: 0.55;
+}
+
+/* Advanced: the window's material, in place of the library. */
+.lz-adv {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 12px 4px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: var(--fs-5);
+  color: var(--fg-2);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+.lz-adv:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.lz-adv span {
+  font-weight: 550;
+}
+.lz-adv em {
+  font-style: normal;
+  font-size: var(--fs-3);
+  color: var(--fg-3);
+}
+.lz-mat {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 6px 12px 4px;
+  transition: opacity 0.3s var(--ease);
+}
+.lz-mat.idle {
+  opacity: 0.4;
+}
+.lz-treat {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.lz-tr {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: var(--fs-4);
+  color: var(--fg-2);
+  text-align: left;
+}
+/* A chip of each treatment: the same colour as satin (solid), frosted glass, and a clear prism with its gloss. */
+.lz-tr i {
+  height: 44px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #6c5ce7, #21b39a 55%, #e84393);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--fg) 12%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.1);
+  transition:
+    transform 0.25s var(--ease),
+    box-shadow 0.2s var(--ease);
+}
+.lz-tr-satin i {
+  background:
+    linear-gradient(color-mix(in srgb, var(--bg-s, var(--bg)) 72%, transparent), color-mix(in srgb, var(--bg-s, var(--bg)) 72%, transparent)),
+    linear-gradient(135deg, #6c5ce7, #21b39a 55%, #e84393);
+}
+.lz-tr-frost i {
+  background:
+    linear-gradient(rgb(255 255 255 / 0.18), transparent 60%),
+    linear-gradient(color-mix(in srgb, var(--bg-s, var(--bg)) 42%, transparent), color-mix(in srgb, var(--bg-s, var(--bg)) 42%, transparent)),
+    linear-gradient(135deg, #6c5ce7, #21b39a 55%, #e84393);
+}
+.lz-tr-prism i {
+  background:
+    linear-gradient(160deg, rgb(255 255 255 / 0.45), transparent 35%),
+    linear-gradient(135deg, #6c5ce7, #21b39a 55%, #e84393);
+}
+.lz-tr:hover i {
+  transform: translateY(-1px);
+}
+.lz-tr.on {
+  color: var(--fg);
+  font-weight: 550;
+}
+.lz-tr.on i {
+  box-shadow:
+    0 0 0 2px var(--elev-s, var(--elev)),
+    0 0 0 3.5px var(--accent),
+    0 4px 10px -4px rgba(0, 0, 0, 0.4);
+}
+.lz-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lz-sl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  row-gap: 6px;
+  font-size: var(--fs-4);
+  color: var(--fg-2);
+}
+.lz-sl-val {
+  color: var(--fg-3);
+  font-size: var(--fs-3);
+  font-variant-numeric: tabular-nums;
+}
+.lz-sl input {
+  grid-column: 1 / -1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 18px;
+  margin: 0;
+  background: transparent;
+}
+.lz-sl input::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent) var(--v), color-mix(in srgb, var(--fg) 12%, transparent) var(--v));
+}
+.lz-sl input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--seg-on);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.3),
+    0 2px 5px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s var(--ease);
+}
+.lz-sl input:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+}
+.lz-sl.off {
+  opacity: 0.45;
+}
+.lz-note {
+  margin: 0;
+  font-size: var(--fs-3);
+  line-height: 1.45;
+  color: var(--fg-3);
+}
+
+/* Footer: the ground under the instruments, saving under the library. */
+.lz-foot {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: var(--bay) minmax(0, 1fr);
+  align-items: center;
+  height: 60px;
+  box-shadow: inset 0 1px 0 var(--hair);
+}
+.lz-ground {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 0 32px;
+}
+.lz-modes {
+  height: 32px;
+  padding: 2px;
+  border-radius: 10px;
+}
+.lz-modes button {
+  height: 28px;
+  gap: 6px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: var(--fs-5);
+}
+.lz-glasst {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-5);
+  color: var(--fg-2);
+  cursor: default;
+}
+.lz-save {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 16px 0 24px;
+}
+.lz-save .btn {
+  height: 32px;
+  padding: 0 16px;
+  border-radius: 9px;
+  font-size: var(--fs-5);
+  transition:
+    background 0.15s,
+    color 0.15s,
+    opacity 0.2s;
+}
+.lz-save .btn:not(.primary) {
+  box-shadow: inset 0 0 0 1px var(--hair);
+}
+.lz-save .btn:not(.primary):hover {
+  background: var(--hover);
+}
+
+/* Colour picker. */
+.lz-cp {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+}
+.lz-cp-sw {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  gap: 5px;
+}
+.lz-chip {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  transition: transform 0.18s var(--spring);
+}
+.lz-chip:hover {
+  transform: scale(1.16);
+}
+.lz-chip.on {
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.12),
+    0 0 0 2px var(--elev),
+    0 0 0 3.5px var(--c);
+}
+.lz-cp-field,
+.lz-cp-hue {
+  position: relative;
+  touch-action: none;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
+}
+.lz-cp-field {
+  height: 128px;
+  border-radius: 8px;
+  background:
+    linear-gradient(to top, #000, transparent),
+    linear-gradient(to right, #fff, hsl(var(--h) 100% 50%));
+  cursor: crosshair;
+}
+.lz-cp-hue {
+  height: 12px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(to right, #f00, #ff0 17%, #0f0 33%, #0ff 50%, #00f 67%, #f0f 83%, #f00);
+}
+.lz-cp-knob {
+  position: absolute;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow:
+    0 0 0 2.5px #fff,
+    0 1px 5px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+.lz-cp-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lz-cp-foot > i {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+}
+.lz-cp-foot .field {
+  flex: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lz,
+  .lz *,
+  .lz *::before {
+    animation: none !important;
+    transition: none !important;
+  }
+}

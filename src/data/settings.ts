@@ -177,10 +177,12 @@ async function applyGlass(force = false) {
   html.toggleAttribute("data-glass-contrast", on && glassContrast);
   if (!native) return;
   const bg = getComputedStyle(html).getPropertyValue("--bg").trim();
-  const key = `${on}|${bg}`;
+  // A Theme Studio material on screen (data-see, data/look.ts) sets the glass's blur itself, over the Clear style.
+  const clear = "see" in html.dataset;
+  const key = `${on}|${bg}|${clear}`;
   if (!force && key === glassKey) return;
   glassKey = key;
-  const state = await invoke<GlassState>("set_glass", { on }).catch((): GlassState => "off");
+  const state = await invoke<GlassState>("set_glass", { on, clear }).catch((): GlassState => "off");
   // A later change already asked again; its answer decides.
   if (key !== glassKey) return;
   useGlass.setState({ state });
@@ -222,6 +224,8 @@ export function startSettingsEffects() {
   sync();
   dark.addEventListener("change", applyAppearance);
   useSettings.subscribe(sync);
+  // A Theme Studio look coming or going changes the glass's style (data-see).
+  new MutationObserver(() => void applyGlass()).observe(document.documentElement, { attributes: true, attributeFilter: ["data-see"] });
   // Reduce Transparency changes in System Settings, outside the window: it is read again when the window comes back.
   if (native) void getCurrentWindow().onFocusChanged(({ payload }) => void (payload && useSettings.getState().glass && applyGlass(true)));
 }

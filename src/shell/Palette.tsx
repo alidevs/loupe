@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowCounterClockwise, ArrowRight, ArrowsLeftRight, BracketsCurly, ChartBar, Code, Database, Eye, GearSix, GitDiff, Graph, Plus, Pulse, Robot, Rows, Table as TableIcon, ClockCounterClockwise, SidebarSimple, X } from "@phosphor-icons/react";
+import { ArrowCounterClockwise, ArrowRight, ArrowsLeftRight, BracketsCurly, ChartBar, Code, Database, Eye, GearSix, GitDiff, Graph, PaintBrush, Plus, Pulse, Robot, Rows, Table as TableIcon, ClockCounterClockwise, SidebarSimple, X } from "@phosphor-icons/react";
 import { createPortal } from "react-dom";
 import { KEY, tableById, titleOf } from "../data/model";
 import { useLive } from "../data/live";
@@ -10,6 +10,7 @@ import { openDashboard, useDashboards } from "../dash/model";
 import { NEW_TAB_EVENT } from "../data/tabs";
 import { plural } from "../lib/format";
 import { newQueryPage, reopenClosedQuery } from "../views/SqlView";
+import { useStudio } from "../data/studio";
 
 interface Cmd {
   id: string;
@@ -106,6 +107,7 @@ export function Palette() {
     }
     if (open) out.push({ id: "a:insp", group: "Actions", label: "Toggle record inspector", hint: "⌘I", icon: <SidebarSimple size={14} />, run: () => set({ inspector: !useStore.getState().inspector }) });
     out.push({ id: "a:settings", group: "Actions", label: "Settings", hint: "⌘,", icon: <GearSix size={14} />, run: () => set({ settingsOpen: true }) });
+    out.push({ id: "a:studio", group: "Actions", label: "Theme Studio", icon: <PaintBrush size={14} />, run: () => useStudio.setState({ open: true }) });
     out.push({ id: "a:ai-activity", group: "Actions", label: "AI Activity", icon: <Robot size={14} />, run: () => set({ aiActivityOpen: true }) });
     return out;
   }, [open?.db, open?.conn.id, loc, history, marks, go, set, dashboards]);

@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { Suspense, useEffect, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ChartBar, ClockCounterClockwise, Code, Database, GitDiff, Graph, Keyboard, Pulse, Rows, WarningCircle } from "@phosphor-icons/react";
 import { cyclePage, openWorkspace, useDb, useLoc, useStore, type Workspace } from "./store";
@@ -10,6 +10,7 @@ import { Sidebar } from "./shell/Sidebar";
 import { PageStrip } from "./shell/Pages";
 import { Palette, Help } from "./shell/Palette";
 import { SettingsHost } from "./shell/Settings";
+import { themeFor, useStudio } from "./data/studio";
 import { AiActivityHost } from "./views/AiActivity";
 import { EnvBadge } from "./ui/Env";
 import { TipLayer } from "./ui/Popover";
@@ -20,7 +21,7 @@ import { EmptyWorkspace } from "./shell/EmptyWorkspace";
 import { JsonFocus } from "./json/JsonFocus";
 import { newQueryPage, reopenClosedQuery, SqlView } from "./views/SqlView";
 import { SchemaView } from "./views/SchemaView";
-import { ActivityView, DashboardView, DriftView, HistoryView, Loading, preloadWhenIdle, TimelineView } from "./lazy";
+import { ActivityView, DashboardView, DriftView, HistoryView, Loading, preloadWhenIdle, StudioPanel, TimelineView } from "./lazy";
 import { loadEditor } from "./sql/SqlEditor";
 import { useTx } from "./sql/tx";
 import { DiscardGuard } from "./sql/guard";
@@ -201,6 +202,9 @@ export function App() {
   const sidebarWidth = useSettings((s) => s.sidebarWidth);
   const palette = useStore((s) => s.palette);
   const help = useStore((s) => s.help);
+  const studio = useStudio((s) => s.open);
+  // A Theme Studio look on screen: its texture is a layer of the window (data/look.ts apply paints it).
+  const looked = useStudio((s) => !!themeFor(s.conn, s));
   const manager = useStore((s) => s.manager);
   const active = useStore((s) => s.active);
   const page = useStore((s) => s.page);
@@ -336,6 +340,8 @@ export function App() {
 
   return (
     <div className={`app ws-${own ? loc.ws : usable && !empty ? loc.ws : usable ? "empty" : "welcome"}`} style={{ ["--side-w" as string]: `${sidebarWidth}px` }}>
+      {looked && <i className="st-mat" aria-hidden="true" />}
+      {looked && <i className="st-tex" aria-hidden="true" />}
       <Titlebar />
       <Rail welcome={welcome} />
       {/* Activity is about the server, not its tables: the table list would only take room. */}
@@ -358,6 +364,11 @@ export function App() {
       {help && <Help />}
       <ConnSheets />
       <SettingsHost />
+      {studio && (
+        <Suspense fallback={null}>
+          <StudioPanel />
+        </Suspense>
+      )}
       <AiActivityHost />
       <TipLayer />
       <ContextMenuHost />

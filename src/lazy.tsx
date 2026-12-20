@@ -26,6 +26,7 @@ export const HistoryView = lazyView(() => import("./views/HistoryView").then((m)
 export const ActivityView = lazyView(() => import("./activity/ActivityView").then((m) => m.ActivityView));
 export const PlanView = lazyView(() => import("./plan/PlanView").then((m) => m.PlanView));
 export const TimelineView = lazyView(() => import("./timeline/TimelineView").then((m) => m.TimelineView));
+export const StudioPanel = lazyView(() => import("./shell/Studio").then((m) => m.Studio));
 
 /** A workspace's place while its code loads: the outline of a page, never an empty area. */
 export function Loading({ children }: { children: ReactNode }) {
@@ -52,7 +53,7 @@ const idle = (f: () => void) => (typeof requestIdleCallback === "function" ? req
 
 /** Loads every lazy workspace when the app has nothing else to do, the most used first, one per idle period. */
 export function preloadWhenIdle() {
-  const queue = [DashboardView, HistoryView, PlanView, TimelineView, DriftView, ActivityView];
+  const queue = [DashboardView, HistoryView, PlanView, TimelineView, DriftView, ActivityView, StudioPanel];
   const next = () => {
     const v = queue.shift();
     if (v) idle(() => void v.load().finally(next));
