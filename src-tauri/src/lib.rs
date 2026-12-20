@@ -93,6 +93,30 @@ fn hold_quit(h: &tauri::AppHandle) -> bool {
     true
 }
 
+/// Frees the window-sized snapshots finished View Transitions still hold (src/lib/fade.ts): the WebKit of macOS 26
+/// keeps them until the page's JavaScript is garbage-collected, so the page asks for a collection once a cross-fade
+/// ends. The only way to ask is WebKit's own private call for it; without it (another WebKit) nothing happens and
+/// fade.ts still caps how many snapshots can be alive. On the main thread, where WebKit is called.
+#[tauri::command]
+fn release_snapshots(webview: tauri::Webview) {
+    #[cfg(target_os = "macos")]
+    let _ = webview.with_webview(|wv| {
+        use objc2::{msg_send, runtime::AnyObject, sel};
+        unsafe {
+            let view = wv.inner() as *mut AnyObject;
+            let config: *mut AnyObject = msg_send![view, configuration];
+            let pool: *mut AnyObject = msg_send![config, processPool];
+            let collect = sel!(_garbageCollectJavaScriptObjectsForTesting);
+            let can: bool = msg_send![pool, respondsToSelector: collect];
+            if can {
+                let _: () = msg_send![pool, _garbageCollectJavaScriptObjectsForTesting];
+            }
+        }
+    });
+    #[cfg(not(target_os = "macos"))]
+    let _ = webview;
+}
+
 /// The window answered "Roll Back and Quit" to quitting: quit, without asking again.
 #[tauri::command]
 fn quit_app(app: State<'_, App>, h: tauri::AppHandle) {
@@ -926,7 +950,7 @@ pub fn run() {
             app.state::<App>().mcp.start(app.handle().clone(), dir);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quit_app, menu::region_format, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, run_plan, tx_open, tx_exec, tx_commit, tx_rollback, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
+        .invoke_handler(tauri::generate_handler![quit_app, release_snapshots, menu::region_format, glass::set_glass, list_connections, save_connection, delete_connection, test_connection, discover_databases, cancel_discovery, connect, disconnect, introspect, table_size, fetch_page, count_rows, relations::count_references, timeline::timeline_fetch, explore::explore_column, activity::activity_snapshot, run_query, run_plan, tx_open, tx_exec, tx_commit, tx_rollback, script_run, script_runs, script_run_record, explain_query, validate_where, ping_session, history_list, history_clear, history_configure, preview_edit, apply_edit, cancel, drift_schemas, compare_schemas, cancel_comparison, pick_import_file, pick_ca_file, preview_import, import_connections, export::pick_save_path, export::export_result, export::save_text, export::reveal_path, export::read_sql_file, queries::queries_load, queries::queries_save, dash_query, dashboards_list, dashboards_save, dashboards_delete, mcp::mcp_state, mcp::mcp_set_enabled, mcp::mcp_set_permission, mcp::mcp_set_dashboards, mcp::mcp_set_exports, mcp::mcp_set_limits, mcp::mcp_set_retention, mcp::mcp_live, mcp::mcp_end_session, mcp::mcp_cancel, mcp::mcp_activity, mcp::mcp_activity_clear, mcp::dash_agent_reply, mcp::clients::mcp_clients, mcp::clients::mcp_configure, mcp::clients::mcp_client_snippet, mcp::clients::mcp_revoke])
         .build(tauri::generate_context!())
         .expect("error while building Loupe")
         .run(|h, e| {

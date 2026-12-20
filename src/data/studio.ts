@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { apply, matOf, MAX_POINTS, PALETTES, readStudio, SWATCHES, TEXTURES, type Look, type Mat, type Point, type Theme } from "./look";
 import { useStore } from "../store";
+import { fade } from "../lib/fade";
 
 let n = 0;
 const pid = () => `p${Date.now().toString(36)}${(n++).toString(36)}`;
@@ -182,9 +183,9 @@ export function startStudioEffects() {
         });
         waiting.observe(document.body, { childList: true, subtree: true });
       };
-      const fade = shown !== undefined && shown !== id && "startViewTransition" in document && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const changed = shown !== undefined && shown !== id;
       shown = id;
-      if (fade) (document as Document & { startViewTransition: (f: () => void) => void }).startViewTransition(go);
+      if (changed) fade(go);
       else go();
     });
   };

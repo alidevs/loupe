@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type ExportFormat } from "./api";
 import { resolveTheme, themeCss, THEME_IDS, type ThemeId } from "./themes";
+import { fade } from "../lib/fade";
 
 export interface Settings {
   appearance: "system" | "light" | "dark";
@@ -200,8 +201,7 @@ function applyWithFade() {
   const next = `${appearance}|${theme}|${themeVariant}`;
   const changed = shown !== "" && shown !== next;
   shown = next;
-  const fade = changed && "startViewTransition" in document && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (fade) (document as Document & { startViewTransition: (f: () => void) => void }).startViewTransition(applyAppearance);
+  if (changed) fade(applyAppearance);
   else applyAppearance();
 }
 
