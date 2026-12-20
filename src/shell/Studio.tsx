@@ -848,15 +848,20 @@ export function Studio() {
     document.documentElement.classList.add("studio-editing");
     return () => document.documentElement.classList.remove("studio-editing");
   }, []);
+  // Escape closes the Studio wherever focus is (WebKit leaves a clicked button unfocused), unless a field or popover
+  // inside or outside it takes the key first.
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.key !== "Escape" || t.closest("input:not([type=range]), textarea, [contenteditable]") || document.querySelector(".pop, .scrim")) return;
+      e.stopPropagation();
+      close();
+    };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  }, []);
   return (
-    <aside
-      ref={panel}
-      className="lz"
-      aria-label="Theme Studio"
-      onKeyDown={(e) => {
-        if (e.key === "Escape" && !e.defaultPrevented) (e.stopPropagation(), close());
-      }}
-    >
+    <aside ref={panel} className="lz" aria-label="Theme Studio">
       <section className="lz-bay">
         <Lens look={look} g={g} d={d} panel={panel} />
         <div className={`lz-deck${look ? "" : " idle"}`} inert={!look} style={{ "--dial": `${DIAL}px` } as CSSProperties}>
@@ -887,7 +892,9 @@ export function Studio() {
           <span>{advanced ? "Themes" : "Advanced"}</span>
           {!advanced && <em>Material, transparency, sheen</em>}
         </button>
-        <div className="lz-scroll">{advanced ? <Material look={look} /> : <Themes g={g} />}</div>
+        <div className="lz-scroll" key={advanced ? "material" : "themes"}>
+          {advanced ? <Material look={look} /> : <Themes g={g} />}
+        </div>
       </section>
       <Footer />
     </aside>
