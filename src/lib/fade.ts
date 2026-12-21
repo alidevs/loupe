@@ -23,7 +23,9 @@ let frame = 0;
 let copies: HTMLElement[] = [];
 
 export function fade(update: () => void) {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  // Where WebKit has no View Transitions (macOS 13), Loupe has always switched at once: it still does, which also
+  // spares that WebKit repainting the window every frame of a fade.
+  if (!("startViewTransition" in document) || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     update();
     return;
   }
