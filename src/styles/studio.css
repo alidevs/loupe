@@ -121,7 +121,7 @@ html[data-studio][data-see] .pg.on {
   box-shadow: inset 0 1px 0 rgb(255 255 255 / calc(var(--st-sheen, 0) * 0.45));
 }
 /* The texture stays on the chrome: over the content pane only 10% of it shows (its rect from data/studio.ts). */
-html[data-studio][data-see] .st-tex {
+html[data-studio][data-see] :is(.st-tex, .fade-was-tex) {
   -webkit-mask:
     linear-gradient(#000 0 0),
     linear-gradient(rgb(0 0 0 / 0.9) 0 0) var(--cx, 0) var(--cy, 0) / var(--cw, 0) var(--ch, 0) no-repeat;
@@ -139,7 +139,11 @@ html[data-studio] .app {
   position: relative;
   z-index: 0;
 }
-.st-tex {
+.fade-was-tex {
+  opacity: calc(var(--was, 1) * var(--fade-was));
+}
+.st-tex,
+.fade-was-tex {
   position: absolute;
   inset: 0;
   z-index: -1;

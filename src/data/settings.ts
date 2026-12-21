@@ -140,13 +140,17 @@ function applyAppearance() {
   const r = resolveTheme(theme, themeVariant, want);
   const html = document.documentElement;
   // WebKit keeps the old colour on an element whose colour transitions when a theme variable changes under it (the
-  // active connection tab stayed dark in Light). Transitions are off while the theme switches, for one frame.
-  html.classList.add("theme-switch");
+  // active connection tab stayed dark in Light). Transitions are off while the theme switches, for one frame; a
+  // cross-fade (lib/fade.ts) turns them off once it ends instead.
+  const fading = html.classList.contains("fading");
+  if (!fading) html.classList.add("theme-switch");
   html.dataset.theme = r.mode;
   if (r.palette) html.dataset.palette = r.palette;
   else delete html.dataset.palette;
-  void html.offsetWidth;
-  requestAnimationFrame(() => html.classList.remove("theme-switch"));
+  if (!fading) {
+    void html.offsetWidth;
+    requestAnimationFrame(() => html.classList.remove("theme-switch"));
+  }
   // An opaque window takes the theme's background again.
   void applyGlass();
   // Following the Mac: the window stays on the system appearance, so prefers-color-scheme keeps telling the truth.

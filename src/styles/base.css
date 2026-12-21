@@ -642,9 +642,19 @@ kbd,
   color-scheme: dark;
 }
 
-/* Theme and appearance changes cross-fade (settings.ts, startViewTransition); short, so it reads as a switch. */
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 0.18s;
-  animation-timing-function: ease-out;
+/* Theme, appearance and connection-colour changes cross-fade (lib/fade.ts). The look's old wash and texture fade out
+   from copies, through a property rather than their opacity: an element whose opacity moves is a layer of its own, and
+   a window-sized one under the window's content split everything over it into more. Absolute, not fixed, for the same
+   reason (the page never scrolls). */
+@property --fade-was {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+.fade-was {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--fade-was);
 }

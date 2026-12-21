@@ -2,6 +2,7 @@
 // adapted to the theme and appearance underneath, so every theme, Light, Dark and Liquid Glass keep their own ink.
 // Pure apart from ground() and apply(), which read and write <html>.
 import { contrast, legible, mix } from "./themes";
+import { during } from "../lib/fade";
 
 export type TextureId = "clear" | "grain" | "frost" | "silk" | "waves" | "topo" | "mesh" | "dots" | "linen";
 export interface Point {
@@ -509,7 +510,7 @@ export function apply(look: Look | null) {
     // The first change after a rest shows at once; changes that follow it closely wait for the next rest.
     const now = performance.now();
     if (now - changed > 250) write();
-    else pending = window.setTimeout(write, 200);
+    else pending = window.setTimeout(() => during(write), 200);
     changed = now;
   }
   put(document.body, "--st-bg", bg);
